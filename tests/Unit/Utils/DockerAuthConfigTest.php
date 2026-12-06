@@ -12,6 +12,7 @@ class DockerAuthConfigTest extends TestCase
 {
     private string $originalHome;
     private ?string $originalAuthConfig;
+    private ?\Closure $cleanup = null;
 
     protected function setUp(): void
     {
@@ -25,6 +26,11 @@ class DockerAuthConfigTest extends TestCase
 
     protected function tearDown(): void
     {
+        if ($this->cleanup !== null) {
+            ($this->cleanup)();
+            $this->cleanup = null;
+        }
+
         // Reset singleton instance to avoid test interference
         DockerAuthConfig::resetInstance();
 
@@ -206,5 +212,48 @@ class DockerAuthConfigTest extends TestCase
         unlink($tempDir . '/.docker/config.json');
         rmdir($tempDir . '/.docker');
         rmdir($tempDir);
+    }
+
+    public function testCredentialHelperReportingNotFoundOnStdoutReturnsNull(): void
+    {
+        $this->useFakeHelper('echo "credentials not found in native keychain"; exit 1');
+
+        $this->assertNull((new DockerAuthConfig())->getAuthForRegistry('docker.io'));
+    }
+
+    public function testCredentialHelperReportingNotFoundOnStderrReturnsNull(): void
+    {
+        $this->useFakeHelper('echo "credentials not found in native keychain" >&2; exit 1');
+
+        $this->assertNull((new DockerAuthConfig())->getAuthForRegistry('docker.io'));
+    }
+
+    public function testCredentialHelperFailureIncludesHelperOutput(): void
+    {
+        $this->useFakeHelper('echo "keychain is locked"; exit 1');
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Credential helper failed: keychain is locked');
+
+        (new DockerAuthConfig())->getAuthForRegistry('docker.io');
+    }
+
+    private function useFakeHelper(string $body): void
+    {
+        $binDir = sys_get_temp_dir() . '/testcontainers_helper_' . uniqid();
+        mkdir($binDir);
+        $helper = $binDir . '/docker-credential-fake';
+        file_put_contents($helper, "#!/bin/sh\ncat >/dev/null\n" . $body . "\n");
+        chmod($helper, 0o755);
+
+        $originalPath = getenv('PATH') ?: '';
+        putenv('PATH=' . $binDir . ':' . $originalPath);
+        putenv('DOCKER_AUTH_CONFIG=' . json_encode(['credsStore' => 'fake']));
+
+        $this->cleanup = function () use ($binDir, $helper, $originalPath): void {
+            putenv('PATH=' . $originalPath);
+            unlink($helper);
+            rmdir($binDir);
+        };
     }
 }

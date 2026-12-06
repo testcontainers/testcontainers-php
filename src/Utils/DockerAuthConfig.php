@@ -188,10 +188,11 @@ class DockerAuthConfig
         $exitCode = proc_close($process);
 
         if ($exitCode !== 0) {
-            if ($stderr !== false && strpos($stderr, 'credentials not found') !== false) {
+            $output = trim(($stdout !== false ? $stdout : '') . ' ' . ($stderr !== false ? $stderr : ''));
+            if (str_contains($output, 'credentials not found')) {
                 return null;
             }
-            throw new RuntimeException("Credential helper failed: $stderr");
+            throw new RuntimeException("Credential helper failed: $output");
         }
 
         if ($stdout === false) {
