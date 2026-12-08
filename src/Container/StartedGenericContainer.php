@@ -98,6 +98,7 @@ class StartedGenericContainer implements StartedTestContainer
     public function restart(): self
     {
         $this->dockerClient->containerRestart($this->id);
+        $this->inspectResponse = null;
 
         return $this;
     }

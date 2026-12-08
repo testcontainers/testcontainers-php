@@ -20,6 +20,7 @@ use RuntimeException;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Utils\DockerImageName;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
+use Testcontainers\Utils\PortGenerator\RandomUniquePortGenerator;
 use Testcontainers\Utils\PortNormalizer;
 use Testcontainers\Utils\TarBuilder;
 use Testcontainers\Wait\WaitForContainer;
@@ -60,7 +61,14 @@ class GenericContainer implements TestContainer
 
     protected WaitStrategy $waitStrategy;
 
-    protected ?PortGenerator $portGenerator = null;
+    /**
+     * @deprecated Default host port allocation is handled by the Docker daemon; only used when explicitly configured.
+     */
+    protected PortGenerator $portGenerator;
+
+    private PortGenerator $defaultPortGenerator;
+
+    private bool $useCustomPortGenerator = false;
 
     protected bool $isPrivileged = false;
 
@@ -112,6 +120,7 @@ class GenericContainer implements TestContainer
         $this->image = $image;
         $this->dockerClient = DockerContainerClient::getDockerClient();
         $this->waitStrategy = new WaitForContainer();
+        $this->portGenerator = $this->defaultPortGenerator = new RandomUniquePortGenerator();
     }
 
     public function getId(): string
@@ -302,6 +311,7 @@ class GenericContainer implements TestContainer
     public function withPortGenerator(PortGenerator $portGenerator): static
     {
         $this->portGenerator = $portGenerator;
+        $this->useCustomPortGenerator = true;
 
         return $this;
     }
@@ -509,7 +519,7 @@ class GenericContainer implements TestContainer
 
         foreach ($this->exposedPorts as $port) {
             $portBinding = new PortBinding();
-            if ($this->portGenerator !== null) {
+            if ($this->useCustomPortGenerator || $this->portGenerator !== $this->defaultPortGenerator) {
                 $portBinding->setHostPort((string)$this->portGenerator->generatePort());
             }
             $portBinding->setHostIp('0.0.0.0');
