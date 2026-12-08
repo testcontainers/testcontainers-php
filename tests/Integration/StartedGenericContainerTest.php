@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Integration;
 
 use Docker\API\Exception\ContainerLogsNotFoundException;
+use Docker\API\Model\ContainersIdJsonGetResponse200;
+use Docker\API\Model\PortBinding;
 use Testcontainers\Container\GenericContainer;
 use Testcontainers\Exception\ContainerNotRunningException;
 use Testcontainers\Wait\WaitForLog;
@@ -148,6 +150,30 @@ class StartedGenericContainerTest extends ContainerTestCase
             $containerIdAfterRestart,
             'Container ID should remain the same after restart'
         );
+    }
+
+    public function testShouldRefreshMappedPortAfterRestart(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['sh', '-c', 'trap "exit 0" TERM; while true; do sleep 0.1; done'])
+            ->withExposedPorts(8080)
+            ->start();
+
+        $this->container = $container;
+
+        // Populate the inspect cache before restarting
+        self::assertGreaterThan(0, $container->getMappedPort(8080));
+
+        $container->restart();
+
+        /** @var ContainersIdJsonGetResponse200|null $inspect */
+        $inspect = $container->getClient()->containerInspect($container->getId());
+        $livePorts = (array) $inspect?->getNetworkSettings()?->getPorts();
+        /** @var PortBinding|null $liveBinding */
+        $liveBinding = $livePorts['8080/tcp'][0] ?? null;
+
+        self::assertNotNull($liveBinding);
+        self::assertSame((int) $liveBinding->getHostPort(), $container->getMappedPort(8080));
     }
 
     public function testShouldRetrieveLogs(): void

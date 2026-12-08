@@ -93,4 +93,38 @@ class GenericContainerTest extends TestCase
         self::assertNotNull($binding);
         self::assertSame($hostPort, $binding->isInitialized('hostPort') ? $binding->getHostPort() : null);
     }
+
+    public function testSubclassCanUseProtectedPortGeneratorProperty(): void
+    {
+        $created = null;
+        $docker = $this->createMock(DockerClient::class);
+        $docker->method('containerCreate')->willReturnCallback(
+            static function (ContainersCreatePostBody $body) use (&$created): never {
+                $created = $body;
+                throw new RuntimeException('created');
+            }
+        );
+        DockerContainerClient::setDockerClient($docker);
+
+        $container = new class ('nginx') extends GenericContainer {
+            protected PortGenerator $portGenerator;
+
+            public function __construct(string $image)
+            {
+                parent::__construct($image);
+                $this->withExposedPorts(80);
+                $this->portGenerator = new FixedPortGenerator([8081]);
+            }
+        };
+
+        try {
+            $container->start();
+        } catch (RuntimeException) {
+        }
+
+        self::assertInstanceOf(ContainersCreatePostBody::class, $created);
+        $binding = $created->getHostConfig()?->getPortBindings()['80/tcp'][0] ?? null;
+        self::assertNotNull($binding);
+        self::assertSame('8081', $binding->getHostPort());
+    }
 }
