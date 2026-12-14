@@ -86,6 +86,59 @@ $container = (new PostgresContainer('16'))
     ->start();
 ```
 
+### Image platform
+
+`withPlatform()` pulls and runs the image for another platform, for example an amd64-only image on an Apple Silicon Mac. Running an architecture other than the Docker host's needs emulation, which Docker Desktop provides. Without Docker's containerd image store, pulling another platform replaces the local image of that tag.
+
+```php
+$container = (new GenericContainer('alpine:3.20'))
+    ->withCommand(['sleep', 'infinity'])
+    ->withPlatform('linux/amd64')
+    ->start();
+```
+
+### Host settings
+
+`withExtraHost()` adds an `/etc/hosts` entry. Pass `host-gateway` as the IP address to reach the Docker host, for example as `host.docker.internal` on Docker Engine on Linux, where that name isn't defined. `withSharedMemorySize()` sets the size of `/dev/shm` in bytes (Docker's default is 64 MB).
+
+```php
+$container = (new GenericContainer('alpine:3.20'))
+    ->withCommand(['sleep', 'infinity'])
+    ->withExtraHost('host.docker.internal', 'host-gateway')
+    ->withSharedMemorySize(256 * 1024 * 1024)
+    ->start();
+```
+
+### Network mode
+
+`withNetworkMode()` sets Docker's network mode, such as `host`, `none` or `container:<name or ID>`, and is ignored when `withNetwork()` is set. In `host` and `none` mode ports aren't published, so `getMappedPort()` fails; `container:` mode can't be combined with exposed ports, `withHostname()` or `withExtraHost()`.
+
+```php
+$container = (new GenericContainer('alpine:3.20'))
+    ->withCommand(['sleep', 'infinity'])
+    ->withNetworkMode('none')
+    ->start();
+```
+
+### Low-level container settings
+
+For Docker settings without a `with*()` method, such as capabilities, ulimits or memory limits, `withCreateContainerModifier()` lets you change Docker's container create request, a [docker-php-api](https://github.com/docker-php/docker-php-api) model, just before it's sent. Modifiers run in the order added, after all other settings, so they can override them. The container name and platform aren't part of the request: use `withName()` and `withPlatform()`.
+
+```php
+use Docker\API\Model\ContainersCreatePostBody;
+use Docker\API\Model\ResourcesUlimitsItem;
+
+$container = (new GenericContainer('alpine:3.20'))
+    ->withCommand(['sleep', 'infinity'])
+    ->withCreateContainerModifier(static function (ContainersCreatePostBody $request): void {
+        $request->getHostConfig()
+            ?->setCapAdd(['NET_ADMIN'])
+            ->setUlimits([(new ResourcesUlimitsItem())->setName('nofile')->setSoft(4096)->setHard(8192)])
+            ->setMemory(512 * 1024 * 1024);
+    })
+    ->start();
+```
+
 ## Stopping and restarting
 
 ```php

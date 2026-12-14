@@ -126,7 +126,7 @@ class StartedGenericContainer implements StartedTestContainer
             return (int) $mappedPort;
         }
 
-        throw new RuntimeException("Failed to get mapped port ‘{$mappedPort}’ for container");
+        throw new RuntimeException("Failed to get mapped port for container port ‘{$port}’");
     }
 
     public function getFirstMappedPort(): int

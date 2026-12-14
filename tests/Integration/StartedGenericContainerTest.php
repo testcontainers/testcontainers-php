@@ -128,6 +128,13 @@ class StartedGenericContainerTest extends ContainerTestCase
             ->withAutoRemove(true)
             ->start();
 
+        $this->container = $container;
+
+        // The container has no ports, mounts or tmpfs; the flag must reach Docker anyway
+        /** @var ContainersIdJsonGetResponse200|null $inspect */
+        $inspect = $container->getClient()->containerInspect($container->getId());
+        self::assertTrue($inspect?->getHostConfig()?->getAutoRemove());
+
         $stoppedContainer = $container->stop();
 
         self::assertSame($container->getId(), $stoppedContainer->getId());
@@ -238,7 +245,7 @@ class StartedGenericContainerTest extends ContainerTestCase
 
     public function testShouldRetrieveContainerName(): void
     {
-        $name = 'test-container-name';
+        $name = uniqid('test-container-name-');
         $container = (new GenericContainer('alpine'))
             ->withName($name)
             ->withCommand(['tail', '-f', '/dev/null'])

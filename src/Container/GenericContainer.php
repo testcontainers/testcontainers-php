@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Testcontainers\Container;
 
+use Closure;
 use Docker\API\Exception\ContainerCreateNotFoundException;
 use Docker\API\Model\ContainerCreateResponse;
 use Docker\API\Model\ContainersCreatePostBody;
@@ -110,6 +111,18 @@ class GenericContainer implements TestContainer
     /** @var array<string> List of exposed ports in the format ['8080/tcp'] */
     protected array $exposedPorts = [];
 
+    /** @var list<string> Entries for /etc/hosts in the format ['hostname:ip'] */
+    private array $extraHosts = [];
+
+    private ?int $sharedMemorySize = null;
+
+    private ?string $networkMode = null;
+
+    private ?string $platform = null;
+
+    /** @var list<Closure(ContainersCreatePostBody): mixed> */
+    private array $createContainerModifiers = [];
+
     /**
      * @throws InvalidArgumentException If the image name is not a valid Docker image name.
      */
@@ -138,6 +151,9 @@ class GenericContainer implements TestContainer
         return $this;
     }
 
+    /**
+     * @deprecated Not needed: stop() already removes the container. Set AutoRemove via withCreateContainerModifier().
+     */
     public function withAutoRemove(bool $autoRemove): static
     {
         $this->autoRemove = $autoRemove;
@@ -245,6 +261,54 @@ class GenericContainer implements TestContainer
     }
 
     /**
+     * Add an entry to the container's /etc/hosts.
+     *
+     * @param string $ipAddress An IP address, or 'host-gateway' for the IP address of the Docker host.
+     */
+    public function withExtraHost(string $hostname, string $ipAddress): static
+    {
+        // Docker's API rejects IPv6 addresses in brackets, which the docker CLI accepts
+        if (str_starts_with($ipAddress, '[') && str_ends_with($ipAddress, ']')) {
+            $ipAddress = substr($ipAddress, 1, -1);
+        }
+        $this->extraHosts = array_values(array_unique([...$this->extraHosts, "{$hostname}:{$ipAddress}"]));
+
+        return $this;
+    }
+
+    /**
+     * Set the size of /dev/shm. 0 keeps Docker's default of 64 MB.
+     */
+    public function withSharedMemorySize(int $bytes): static
+    {
+        $this->sharedMemorySize = $bytes;
+
+        return $this;
+    }
+
+    /**
+     * Set Docker's network mode, e.g. 'host', 'none' or 'container:<name or ID>'. Ignored when withNetwork() is set.
+     */
+    public function withNetworkMode(string $networkMode): static
+    {
+        $this->networkMode = $networkMode;
+
+        return $this;
+    }
+
+    /**
+     * Pull and run the image for the given platform, e.g. 'linux/amd64' to run an amd64-only image on ARM.
+     *
+     * @param string $platform In the format os[/arch[/variant]].
+     */
+    public function withPlatform(string $platform): static
+    {
+        $this->platform = $platform;
+
+        return $this;
+    }
+
+    /**
      * Add ports to be exposed by the Docker container.
      * This method accepts multiple inputs: single port, multiple ports, or ports with specific protocols
      * to attempt to align with other language implementations.
@@ -330,13 +394,33 @@ class GenericContainer implements TestContainer
         return $this;
     }
 
+    /**
+     * Change Docker's container create request directly, for settings without a with*() method.
+     * Modifiers run in the order added, after all other settings, on each create attempt.
+     *
+     * @param Closure(ContainersCreatePostBody): mixed $modifier The return value is ignored.
+     */
+    public function withCreateContainerModifier(Closure $modifier): static
+    {
+        $this->createContainerModifiers[] = $modifier;
+
+        return $this;
+    }
+
     public function start(): StartedGenericContainer
     {
         $this->startAttempts++;
         $containerConfig = $this->createContainerConfig();
+        foreach ($this->createContainerModifiers as $modifier) {
+            $modifier($containerConfig);
+        }
         $queryParameters = [];
         if ($this->name !== null) {
             $queryParameters['name'] = $this->name;
+        }
+        if ($this->platform !== null) {
+            // Without it, Docker uses a local image of another platform and never pulls the requested one
+            $queryParameters['platform'] = $this->platform;
         }
         try {
             /** @var ContainerCreateResponse|null $containerCreateResponse */
@@ -445,15 +529,16 @@ class GenericContainer implements TestContainer
         $envs = array_map(static fn ($key, $value) => "$key=$value", array_keys($this->env), $this->env);
         $containerCreatePostBody->setEnv($envs);
 
-        $hostConfig = $this->createHostConfig();
-        $containerCreatePostBody->setHostConfig($hostConfig);
+        // An overriding createHostConfig() may still return null
+        $containerCreatePostBody->setHostConfig($this->createHostConfig() ?? new HostConfig());
 
         if ($this->entryPoint !== null) {
             $containerCreatePostBody->setEntrypoint([$this->entryPoint]);
         }
 
         if ($this->healthConfig !== null) {
-            $containerCreatePostBody->setHealthcheck($this->healthConfig);
+            // Copies, so a modifier's changes don't carry over to the next create attempt
+            $containerCreatePostBody->setHealthcheck(clone $this->healthConfig);
         }
 
         if ($this->networkName !== null) {
@@ -475,17 +560,11 @@ class GenericContainer implements TestContainer
         return $containerCreatePostBody;
     }
 
+    /**
+     * Never returns null; nullable only so existing overrides stay compatible.
+     */
     protected function createHostConfig(): ?HostConfig
     {
-        /**
-         * For some reason, if some of the properties are not set, but HostConfig is returned,
-         * the API will throw ContainerCreateBadRequestException: bad parameter.
-         * Until it will be checked and fixed, we just return null if these properties are not set.
-         * */
-        if ($this->exposedPorts === [] && !$this->isPrivileged && $this->mounts === [] && $this->tmpfs === []) {
-            return null;
-        }
-
         $hostConfig = new HostConfig();
 
         $hostConfig->setAutoRemove($this->autoRemove);
@@ -500,11 +579,25 @@ class GenericContainer implements TestContainer
         }
 
         if ($this->mounts !== []) {
-            $hostConfig->setMounts($this->mounts);
+            // Copies, so a modifier's changes don't carry over to the next create attempt
+            $hostConfig->setMounts(array_map(static fn (Mount $mount): Mount => clone $mount, $this->mounts));
         }
 
         if ($this->tmpfs !== []) {
             $hostConfig->setTmpfs($this->tmpfs);
+        }
+
+        if ($this->extraHosts !== []) {
+            $hostConfig->setExtraHosts($this->extraHosts);
+        }
+
+        if ($this->sharedMemorySize !== null) {
+            $hostConfig->setShmSize($this->sharedMemorySize);
+        }
+
+        // withNetwork() wins: with both set, Docker ignores one of them or fails to start
+        if ($this->networkMode !== null && $this->networkName === null) {
+            $hostConfig->setNetworkMode($this->networkMode);
         }
 
         return $hostConfig;
@@ -549,16 +642,17 @@ class GenericContainer implements TestContainer
             $headers['X-Registry-Auth'] = base64_encode(json_encode($authData, JSON_THROW_ON_ERROR));
         }
 
+        $queryParameters = [
+            'fromImage' => $imageName->getUnversionedPart(),
+            // Pull by digest when one is given, so the pinned image is what gets pulled
+            'tag' => $imageName->getDigest() ?? $imageName->getVersionPart(),
+        ];
+        if ($this->platform !== null) {
+            $queryParameters['platform'] = $this->platform;
+        }
+
         /** @var CreateImageStream $imageCreateResponse */
-        $imageCreateResponse = $this->dockerClient->imageCreate(
-            null,
-            [
-                'fromImage' => $imageName->getUnversionedPart(),
-                // Pull by digest when one is given, so the pinned image is what gets pulled
-                'tag' => $imageName->getDigest() ?? $imageName->getVersionPart(),
-            ],
-            $headers
-        );
+        $imageCreateResponse = $this->dockerClient->imageCreate(null, $queryParameters, $headers);
         $imageCreateResponse->wait();
     }
 }

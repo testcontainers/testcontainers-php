@@ -4,15 +4,16 @@ declare(strict_types=1);
 
 namespace Testcontainers\Tests\Integration;
 
+use Docker\API\Model\ContainersCreatePostBody;
 use Docker\API\Model\ContainersIdJsonGetResponse200;
 use Docker\API\Model\NetworksCreatePostBody;
-use PHPUnit\Framework\TestCase;
+use Docker\API\Model\SystemInfo;
 use Testcontainers\Container\GenericContainer;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Wait\WaitForHostPort;
 use Testcontainers\Wait\WaitForHttp;
 
-class GenericContainerTest extends TestCase
+class GenericContainerTest extends ContainerTestCase
 {
     public function testExec(): void
     {
@@ -252,7 +253,7 @@ class GenericContainerTest extends TestCase
 
     public function testShouldSetName(): void
     {
-        $name = 'test-container-name';
+        $name = uniqid('test-container-name-');
         $container = (new GenericContainer('alpine'))
             ->withName($name)
             ->withCommand(['tail', '-f', '/dev/null'])
@@ -396,5 +397,80 @@ class GenericContainerTest extends TestCase
         self::assertTrue($privileged);
 
         $container->stop();
+    }
+
+    public function testShouldApplyCreateContainerModifier(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                $body->getHostConfig()?->setExtraHosts(['tc-modifier.test:10.10.10.10']);
+            })
+            ->start();
+
+        $this->container = $container;
+
+        self::assertStringContainsString("10.10.10.10\ttc-modifier.test", $container->exec(['cat', '/etc/hosts']));
+    }
+
+    public function testShouldSetExtraHost(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withExtraHost('tc-extra.test', '10.10.10.11')
+            ->start();
+
+        $this->container = $container;
+
+        self::assertStringContainsString("10.10.10.11\ttc-extra.test", $container->exec(['cat', '/etc/hosts']));
+    }
+
+    public function testShouldSetSharedMemorySize(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withSharedMemorySize(128 * 1024 * 1024)
+            ->start();
+
+        $this->container = $container;
+
+        // Size of /dev/shm in 1K blocks
+        self::assertSame('131072', $container->exec(['sh', '-c', "df -k /dev/shm | tail -n 1 | awk '{print \$2}'"]));
+    }
+
+    public function testShouldSetNetworkMode(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withNetworkMode('none')
+            ->start();
+
+        $this->container = $container;
+
+        // Without a network there is no eth0, only loopback (and kernel tunnel devices on some hosts)
+        $interfaces = explode("\n", $container->exec(['ls', '/sys/class/net']));
+        self::assertContains('lo', $interfaces);
+        self::assertNotContains('eth0', $interfaces);
+    }
+
+    public function testShouldRunImageForPlatform(): void
+    {
+        /** @var SystemInfo $info */
+        $info = DockerContainerClient::getDockerClient()->systemInfo();
+        $hostArchitecture = $info->getArchitecture() === 'aarch64' ? 'arm64' : 'amd64';
+        // Docker Desktop emulates other architectures; elsewhere use the host's own, as emulation may be missing
+        $architecture = str_contains((string) $info->getOperatingSystem(), 'Docker Desktop')
+            ? ($hostArchitecture === 'arm64' ? 'amd64' : 'arm64')
+            : $hostArchitecture;
+
+        // A tag no other test uses, as pulling a platform can replace the local image of the tag
+        $container = (new GenericContainer('alpine:3.20'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withPlatform("linux/{$architecture}")
+            ->start();
+
+        $this->container = $container;
+
+        self::assertSame($architecture === 'arm64' ? 'aarch64' : 'x86_64', $container->exec(['uname', '-m']));
     }
 }
