@@ -19,6 +19,7 @@ use Docker\Stream\CreateImageStream;
 use InvalidArgumentException;
 use RuntimeException;
 use Testcontainers\ContainerClient\DockerContainerClient;
+use Testcontainers\Exception\ContainerException;
 use Testcontainers\Utils\DockerImageName;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
 use Testcontainers\Utils\PortGenerator\RandomUniquePortGenerator;
@@ -27,6 +28,7 @@ use Testcontainers\Utils\TarBuilder;
 use Testcontainers\Wait\WaitForContainer;
 use Testcontainers\Wait\WaitStrategy;
 use Testcontainers\Utils\DockerAuthConfig;
+use Throwable;
 
 class GenericContainer implements TestContainer
 {
@@ -99,6 +101,9 @@ class GenericContainer implements TestContainer
 
     protected int $startAttempts = 0;
     protected const MAX_START_ATTEMPTS = 2;
+
+    /** Number of log lines added to the exception when the container fails to start */
+    protected const FAILED_START_LOG_LINES = 10;
 
     /**
      * @var list<Mount>
@@ -436,16 +441,75 @@ class GenericContainer implements TestContainer
             return $this->start();
         }
 
-        if ($this->filesToCopy !== [] || $this->directoriesToCopy !== [] || $this->contentsToCopy !== []) {
-            $this->copyToContainer();
+        try {
+            if ($this->filesToCopy !== [] || $this->directoriesToCopy !== [] || $this->contentsToCopy !== []) {
+                $this->copyToContainer();
+            }
+
+            $this->dockerClient->containerStart($this->id);
+
+            $startedContainer = new StartedGenericContainer($this->id);
+            $this->waitStrategy->wait($startedContainer);
+        } catch (Throwable $e) {
+            // The caller gets no started container to stop, so the container would stay behind
+            if ($e instanceof ContainerException) {
+                $logs = $this->readLastLogLines();
+                if ($logs !== null) {
+                    $e->attachContainerLogs($logs);
+                }
+            }
+            $this->removeAfterFailedStart();
+
+            throw $e;
         }
 
-        $this->dockerClient->containerStart($this->id);
-
-        $startedContainer = new StartedGenericContainer($this->id);
-        $this->waitStrategy->wait($startedContainer);
-
         return $startedContainer;
+    }
+
+    /**
+     * Read the last lines of the container's stdout and stderr, or null if they can't be read.
+     */
+    private function readLastLogLines(): ?string
+    {
+        try {
+            $stream = $this->dockerClient->containerLogs($this->id, [
+                'stdout' => true,
+                'stderr' => true,
+                'tail' => (string) self::FAILED_START_LOG_LINES,
+            ]);
+            if ($stream === null) {
+                return null;
+            }
+
+            $output = '';
+            $append = static function (string $chunk) use (&$output): void {
+                $output .= $chunk;
+            };
+            $stream->onStdout($append);
+            $stream->onStderr($append);
+            $stream->wait();
+
+            return rtrim($output, "\r\n");
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Remove the container, running or not, with its anonymous volumes.
+     * Errors are ignored: the failure that made the start fail is the one to report.
+     */
+    private function removeAfterFailedStart(): void
+    {
+        if ($this->id === '') {
+            return;
+        }
+
+        try {
+            $this->dockerClient->containerDelete($this->id, ['force' => true, 'v' => true]);
+        } catch (Throwable) {
+            // Already gone, or Docker is unreachable
+        }
     }
 
     /**

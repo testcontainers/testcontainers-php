@@ -32,6 +32,23 @@ For real readiness, add an explicit wait strategy (`WaitForLog`, `WaitForExec`, 
 
 See [wait strategies](features/wait-strategies.md) for examples.
 
+## Container fails to start
+
+When `start()` throws, the container it created is removed, so nothing is left behind in Docker.
+
+If a wait strategy failed, the exception message ends with the last 10 lines of the container log.
+The same lines are available from `getContainerLogs()`:
+
+```php
+use Testcontainers\Exception\ContainerException;
+
+try {
+    $container->start();
+} catch (ContainerException $e) {
+    echo $e->getContainerLogs();
+}
+```
+
 ## Wrong host/port in CI or Docker-in-Docker
 
 If mapped ports are reachable but host resolution is wrong, set:

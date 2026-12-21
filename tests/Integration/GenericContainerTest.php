@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace Testcontainers\Tests\Integration;
 
+use Docker\API\Exception\ApiException;
+use Docker\API\Exception\ContainerInspectNotFoundException;
 use Docker\API\Model\ContainersCreatePostBody;
 use Docker\API\Model\ContainersIdJsonGetResponse200;
 use Docker\API\Model\NetworksCreatePostBody;
 use Docker\API\Model\SystemInfo;
+use InvalidArgumentException;
 use Testcontainers\Container\GenericContainer;
 use Testcontainers\ContainerClient\DockerContainerClient;
+use Testcontainers\Exception\ContainerWaitingTimeoutException;
 use Testcontainers\Wait\WaitForHostPort;
 use Testcontainers\Wait\WaitForHttp;
+use Testcontainers\Wait\WaitForLog;
 
 class GenericContainerTest extends ContainerTestCase
 {
@@ -472,5 +477,69 @@ class GenericContainerTest extends ContainerTestCase
         $this->container = $container;
 
         self::assertSame($architecture === 'arm64' ? 'aarch64' : 'x86_64', $container->exec(['uname', '-m']));
+    }
+
+    public function testShouldRemoveContainerAndReportLogsWhenWaitStrategyFails(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['sh', '-c', 'for i in $(seq 1 15); do echo "line $i"; done; exec tail -f /dev/null'])
+            ->withWait(new WaitForLog('this line is never printed', false, 1000));
+
+        try {
+            $container->start();
+            self::fail('Expected the wait strategy to time out');
+        } catch (ContainerWaitingTimeoutException $e) {
+            $lastLines = implode("\n", array_map(static fn (int $i): string => "line {$i}", range(6, 15)));
+            self::assertSame($lastLines, $e->getContainerLogs());
+            self::assertStringEndsWith("\nLast lines of the container log:\n" . $lastLines, $e->getMessage());
+        }
+
+        $this->assertContainerRemoved($container->getId());
+    }
+
+    public function testShouldRemoveContainerWhenDockerRefusesToStartIt(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['/does-not-exist']);
+
+        try {
+            $container->start();
+            self::fail('Expected Docker to refuse to start the container');
+        } catch (ApiException) {
+            // Which error Docker reports for a missing executable depends on its version
+        }
+
+        $this->assertContainerRemoved($container->getId());
+    }
+
+    public function testShouldRemoveContainerWhenCopyingFilesFails(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withCopyFilesToContainer([[
+                'source' => __DIR__ . '/does-not-exist.txt',
+                'target' => '/tmp/file.txt',
+            ]]);
+
+        try {
+            $container->start();
+            self::fail('Expected copying the missing file to fail');
+        } catch (InvalidArgumentException) {
+            // The container was created before the copy was attempted
+        }
+
+        $this->assertContainerRemoved($container->getId());
+    }
+
+    private function assertContainerRemoved(string $containerId): void
+    {
+        self::assertNotSame('', $containerId, 'The container was never created');
+
+        try {
+            DockerContainerClient::getDockerClient()->containerInspect($containerId);
+            self::fail("Container {$containerId} still exists");
+        } catch (ContainerInspectNotFoundException) {
+            $this->addToAssertionCount(1);
+        }
     }
 }

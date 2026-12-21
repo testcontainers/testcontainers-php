@@ -5,24 +5,32 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Unit\Container;
 
 use Docker\API\Exception\ContainerCreateNotFoundException;
+use Docker\API\Model\ContainerCreateResponse;
 use Docker\API\Model\ContainersCreatePostBody;
 use Docker\API\Model\ErrorResponse;
 use Docker\API\Model\HostConfig;
 use Docker\Docker as DockerClient;
 use Docker\Stream\CreateImageStream;
+use Docker\Stream\DockerRawStream;
 use InvalidArgumentException;
 use LogicException;
 use Nyholm\Psr7\Response;
+use Nyholm\Psr7\Stream;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use Testcontainers\Container\GenericContainer;
+use Testcontainers\Container\StartedTestContainer;
 use Testcontainers\ContainerClient\DockerContainerClient;
+use Testcontainers\Exception\ContainerWaitingTimeoutException;
 use Testcontainers\Utils\DockerAuthConfig;
 use Testcontainers\Utils\PortGenerator\FixedPortGenerator;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
+use Testcontainers\Wait\WaitStrategy;
+use Throwable;
 
 /**
  * @covers \Testcontainers\Container\GenericContainer
@@ -30,6 +38,8 @@ use Testcontainers\Utils\PortGenerator\PortGenerator;
 class GenericContainerTest extends TestCase
 {
     private const EXTRA_HOST = 'tc-modifier.test:10.10.10.10';
+
+    private const CONTAINER_ID = 'container-id';
 
     /** @var list<ContainersCreatePostBody> */
     private array $createdBodies = [];
@@ -381,6 +391,166 @@ class GenericContainerTest extends TestCase
         self::assertCount(1, $this->pullQueries);
         self::assertSame(2, $modifierCalls);
         self::assertSame([self::EXTRA_HOST], $body->getHostConfig()?->getExtraHosts());
+    }
+
+    public function testRemovesContainerAndAttachesLogsWhenWaitStrategyFails(): void
+    {
+        $calls = [];
+        $docker = $this->useDockerCreatingContainer();
+        $docker->expects(self::once())
+            ->method('containerLogs')
+            ->with(self::CONTAINER_ID, ['stdout' => true, 'stderr' => true, 'tail' => '10'])
+            ->willReturnCallback(function () use (&$calls): DockerRawStream {
+                $calls[] = 'logs';
+
+                return $this->logStream([[1, "starting\n"], [2, "cannot bind port\n"]]);
+            });
+        $docker->expects(self::once())
+            ->method('containerDelete')
+            ->with(self::CONTAINER_ID, ['force' => true, 'v' => true])
+            ->willReturnCallback(static function () use (&$calls): void {
+                $calls[] = 'delete';
+            });
+        $failure = new ContainerWaitingTimeoutException(self::CONTAINER_ID);
+        $container = (new GenericContainer('alpine'))->withWait($this->waitThatThrows($failure));
+
+        try {
+            $container->start();
+            self::fail('Expected the wait strategy failure');
+        } catch (ContainerWaitingTimeoutException $e) {
+            self::assertSame($failure, $e);
+        }
+
+        // The logs must be read while the container still exists
+        self::assertSame(['logs', 'delete'], $calls);
+        self::assertSame("starting\ncannot bind port", $failure->getContainerLogs());
+        self::assertSame(
+            'Timeout reached while waiting for container ' . self::CONTAINER_ID
+            . "\nLast lines of the container log:\nstarting\ncannot bind port",
+            $failure->getMessage()
+        );
+    }
+
+    public function testRemovesContainerWhenWaitStrategyThrowsOtherException(): void
+    {
+        $docker = $this->useDockerCreatingContainer();
+        $docker->expects(self::never())->method('containerLogs');
+        $docker->expects(self::once())->method('containerDelete')->with(self::CONTAINER_ID, ['force' => true, 'v' => true]);
+        $failure = new LogicException('custom wait failed');
+        $container = (new GenericContainer('alpine'))->withWait($this->waitThatThrows($failure));
+
+        try {
+            $container->start();
+            self::fail('Expected the wait strategy failure');
+        } catch (LogicException $e) {
+            self::assertSame($failure, $e);
+            self::assertSame('custom wait failed', $e->getMessage());
+        }
+    }
+
+    public function testRemovesContainerWhenDockerRefusesToStartIt(): void
+    {
+        $failure = new RuntimeException('start refused');
+        $docker = $this->useDockerCreatingContainer();
+        $docker->method('containerStart')->willThrowException($failure);
+        $docker->expects(self::never())->method('containerLogs');
+        $docker->expects(self::once())->method('containerDelete')->with(self::CONTAINER_ID, ['force' => true, 'v' => true]);
+
+        try {
+            (new GenericContainer('alpine'))->start();
+            self::fail('Expected the start failure');
+        } catch (RuntimeException $e) {
+            self::assertSame($failure, $e);
+        }
+    }
+
+    public function testRemovesContainerWhenCopyingFilesFails(): void
+    {
+        $docker = $this->useDockerCreatingContainer();
+        $docker->expects(self::never())->method('containerStart');
+        $docker->expects(self::once())->method('containerDelete')->with(self::CONTAINER_ID, ['force' => true, 'v' => true]);
+        $container = (new GenericContainer('alpine'))
+            ->withCopyFilesToContainer([['source' => __DIR__ . '/does-not-exist.txt', 'target' => '/tmp/file.txt']]);
+
+        $this->expectException(InvalidArgumentException::class);
+
+        $container->start();
+    }
+
+    public function testReportsStartFailureWhenCleanupFails(): void
+    {
+        $docker = $this->useDockerCreatingContainer();
+        $docker->method('containerLogs')->willThrowException(new RuntimeException('logs failed'));
+        $docker->expects(self::once())
+            ->method('containerDelete')
+            ->willThrowException(new RuntimeException('delete failed'));
+        $failure = new ContainerWaitingTimeoutException(self::CONTAINER_ID);
+        $container = (new GenericContainer('alpine'))->withWait($this->waitThatThrows($failure));
+
+        try {
+            $container->start();
+            self::fail('Expected the wait strategy failure');
+        } catch (ContainerWaitingTimeoutException $e) {
+            self::assertSame($failure, $e);
+        }
+
+        self::assertNull($failure->getContainerLogs());
+        self::assertSame('Timeout reached while waiting for container ' . self::CONTAINER_ID, $failure->getMessage());
+    }
+
+    public function testKeepsContainerWhenStartSucceeds(): void
+    {
+        $docker = $this->useDockerCreatingContainer();
+        $docker->expects(self::never())->method('containerLogs');
+        $docker->expects(self::never())->method('containerDelete');
+        $container = (new GenericContainer('alpine'))->withWait($this->waitThatThrows(null));
+
+        self::assertSame(self::CONTAINER_ID, $container->start()->getId());
+    }
+
+    /**
+     * Replace the Docker client with a mock that creates the container, so start() goes on to the steps
+     * after it. Call this before creating the container: its constructor fetches the client.
+     */
+    private function useDockerCreatingContainer(): DockerClient&MockObject
+    {
+        $docker = $this->createMock(DockerClient::class);
+        $docker->method('containerCreate')->willReturn((new ContainerCreateResponse())->setId(self::CONTAINER_ID));
+        DockerContainerClient::setDockerClient($docker);
+
+        return $docker;
+    }
+
+    private function waitThatThrows(?Throwable $failure): WaitStrategy
+    {
+        return new class ($failure) implements WaitStrategy {
+            public function __construct(private ?Throwable $failure)
+            {
+            }
+
+            public function wait(StartedTestContainer $container): void
+            {
+                if ($this->failure !== null) {
+                    throw $this->failure;
+                }
+            }
+        };
+    }
+
+    /**
+     * Build the stream Docker sends for container logs: frames with an 8-byte header holding
+     * the stream type (1 for stdout, 2 for stderr) and the payload size.
+     *
+     * @param list<array{int, string}> $frames
+     */
+    private function logStream(array $frames): DockerRawStream
+    {
+        $bytes = '';
+        foreach ($frames as [$type, $payload]) {
+            $bytes .= pack('C4N', $type, 0, 0, 0, strlen($payload)) . $payload;
+        }
+
+        return new DockerRawStream(Stream::create($bytes));
     }
 
     /**
