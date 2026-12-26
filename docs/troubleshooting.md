@@ -25,6 +25,14 @@ docker info
 export DOCKER_HOST=unix:///var/run/docker.sock
 ```
 
+## Docker daemon is still starting in CI
+
+A Docker-in-Docker service with `DOCKER_TLS_CERTDIR: ""` waits 15 seconds before it listens on port 2375.
+Start it with `command: ["--tls=false"]` to skip that wait.
+
+With `docker:dind-rootless`, the port accepts connections before the daemon is ready and drops them.
+Testcontainers retries for up to 30 seconds in that case.
+
 ## Container starts but app is not ready
 
 `GenericContainer` uses a running-state wait strategy by default.  
