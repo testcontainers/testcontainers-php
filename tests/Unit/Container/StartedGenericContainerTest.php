@@ -39,6 +39,16 @@ class StartedGenericContainerTest extends TestCase
         self::assertSame(32769, $container->getMappedPort(80));
     }
 
+    public function testStopRemovesContainerWithItsAnonymousVolumes(): void
+    {
+        $docker = $this->createMock(DockerClient::class);
+        $docker->method('containerInspect')->willReturn(new ContainersIdJsonGetResponse200());
+        $docker->expects(self::once())->method('containerStop')->with('container-id');
+        $docker->expects(self::once())->method('containerDelete')->with('container-id', ['v' => true]);
+
+        (new StartedGenericContainer('container-id', $docker))->stop();
+    }
+
     private function createInspectResponse(string $hostPort): ContainersIdJsonGetResponse200
     {
         $portBinding = (new PortBinding())
