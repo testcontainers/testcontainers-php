@@ -86,7 +86,8 @@ class StartedGenericContainer implements StartedTestContainer
             $autoRemove = $this->inspect()?->getHostConfig()?->getAutoRemove() ?? false;
             $this->dockerClient->containerStop($this->id);
             if (!$autoRemove) {
-                $this->dockerClient->containerDelete($this->id);
+                // With its anonymous volumes, which nothing else would remove
+                $this->dockerClient->containerDelete($this->id, ['v' => true]);
             }
         } catch (NotFoundException) {
             // The container is already gone, e.g. removed by Docker after its process exited

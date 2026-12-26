@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Integration;
 
 use Docker\API\Exception\ContainerLogsNotFoundException;
+use Docker\API\Exception\VolumeInspectNotFoundException;
+use Docker\API\Model\ContainersCreatePostBody;
 use Docker\API\Model\ContainersIdJsonGetResponse200;
 use Docker\API\Model\PortBinding;
 use Testcontainers\Container\GenericContainer;
@@ -106,6 +108,28 @@ class StartedGenericContainerTest extends ContainerTestCase
 
         $this->expectException(ContainerLogsNotFoundException::class);
         $container->logs();
+    }
+
+    public function testShouldRemoveAnonymousVolumesWhenStopped(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['tail', '-f', '/dev/null'])
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                // An anonymous volume, as a VOLUME instruction in the image creates one
+                $body->setVolumes(['/data' => []]);
+            })
+            ->start();
+
+        /** @var ContainersIdJsonGetResponse200|null $inspect */
+        $inspect = $container->getClient()->containerInspect($container->getId());
+        $mount = ($inspect?->getMounts() ?? [])[0] ?? null;
+        $volumeName = $mount?->getName();
+        self::assertNotEmpty($volumeName, 'The container should have an anonymous volume');
+
+        $container->stop();
+
+        $this->expectException(VolumeInspectNotFoundException::class);
+        $container->getClient()->volumeInspect($volumeName);
     }
 
     public function testShouldStopContainerThatIsAlreadyRemoved(): void

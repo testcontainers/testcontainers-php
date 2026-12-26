@@ -146,6 +146,6 @@ $container->restart();
 $container->stop();
 ```
 
-`stop()` stops and removes the container.
+`stop()` stops and removes the container, together with its anonymous volumes. Named volumes and bind mounts are kept.
 
 Related docs: [wait strategies](wait-strategies.md), [networking](networking.md).
