@@ -9,10 +9,16 @@ use Docker\Docker as DockerClient;
 use Docker\DockerClientFactory;
 use Http\Client\Common\Plugin\HeaderDefaultsPlugin;
 use Http\Client\Common\PluginClient;
+use Http\Client\Socket\Exception\BrokenPipeException;
 use Psr\Http\Client\ClientInterface;
 
 class DockerContainerClient
 {
+    /**
+     * How long to wait for a daemon that accepts connections but does not answer yet, in seconds.
+     */
+    protected const DAEMON_STARTUP_TIMEOUT = 30;
+
     /**
      * @var DockerClient|null Singleton instance of DockerClient
      */
@@ -93,12 +99,27 @@ class DockerContainerClient
      * Builds the DockerClient from the given HTTP client, using the injected factory if set.
      * The server plugins are applied only to an injected HTTP client: the client from
      * DockerClientFactory already adds the daemon address and the negotiated API path.
+     * Waits for a daemon that is still starting, see DAEMON_STARTUP_TIMEOUT.
      */
     private static function createDockerClient(ClientInterface $httpClient): DockerClient
     {
-        return self::$dockerClientFactory !== null
-            ? (self::$dockerClientFactory)($httpClient)
-            : DockerClient::create($httpClient, [], [], self::$httpClientFactory !== null);
+        $deadline = microtime(true) + static::DAEMON_STARTUP_TIMEOUT;
+
+        while (true) {
+            try {
+                return self::$dockerClientFactory !== null
+                    ? (self::$dockerClientFactory)($httpClient)
+                    : DockerClient::create($httpClient, [], [], self::$httpClientFactory !== null);
+            } catch (BrokenPipeException $e) {
+                // Accepted, then dropped without a response: the daemon is still starting behind
+                // a port forwarder (rootless Docker-in-Docker). A refused connection is not retried.
+                if (microtime(true) >= $deadline) {
+                    throw $e;
+                }
+
+                usleep(250 * 1000);
+            }
+        }
     }
 
     /**

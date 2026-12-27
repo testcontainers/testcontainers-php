@@ -9,6 +9,8 @@ use Http\Client\Common\Plugin\HeaderDefaultsPlugin;
 use Http\Client\Common\PluginClient;
 use Http\Client\Common\PluginClientFactory;
 use Http\Client\HttpAsyncClient;
+use Http\Client\Socket\Exception\BrokenPipeException;
+use Http\Client\Socket\Exception\ConnectionException;
 use Http\Discovery\Psr17FactoryDiscovery;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\ClientInterface;
@@ -34,6 +36,14 @@ class DockerContainerClientWithBrokenVersion extends DockerContainerClient
         // OutOfBoundsException propagates and the test fails.
         return parent::resolveVersion('testcontainers/this-package-does-not-exist');
     }
+}
+
+/**
+ * Does not wait for a starting daemon.
+ */
+class DockerContainerClientWithoutStartupWait extends DockerContainerClient
+{
+    protected const DAEMON_STARTUP_TIMEOUT = 0;
 }
 
 /**
@@ -335,5 +345,96 @@ class DockerContainerClientTest extends TestCase
             $headers['User-Agent'],
             'When version resolution falls back to unknown, User-Agent must be tc-php/unknown'
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // Daemon that is still starting
+    // -------------------------------------------------------------------------
+
+    /**
+     * Makes creating the Docker client fail with the given exceptions, one per call, then succeed.
+     *
+     * @param list<\Throwable> $failures
+     * @param-out int $calls Counts the tries.
+     */
+    private function injectFailingFactory(array $failures, ?int &$calls): void
+    {
+        $calls = 0;
+        $mockPsrClient = $this->createMock(ClientInterface::class);
+
+        DockerContainerClient::setFactories(
+            static fn (): ClientInterface => $mockPsrClient,
+            static function () use (&$failures, &$calls): DockerClient {
+                $calls++;
+                if ($failures !== []) {
+                    throw array_shift($failures);
+                }
+
+                return (new \ReflectionClass(DockerClient::class))->newInstanceWithoutConstructor();
+            }
+        );
+    }
+
+    public function testWaitsForDaemonThatDropsConnectionWhileStarting(): void
+    {
+        // A fake daemon on a local port. It drops the first connection without a response,
+        // as a port forwarder does while its daemon is not listening yet, then answers.
+        $daemon = proc_open([PHP_BINARY, '-r', <<<'PHP'
+            $server = stream_socket_server('tcp://127.0.0.1:0');
+            echo stream_socket_get_name($server, false), PHP_EOL;
+            for ($i = 0; $connection = @stream_socket_accept($server, 10); $i++) {
+                if ($i > 0) {
+                    fread($connection, 8192);
+                    fwrite($connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"Name\":\"started\"}");
+                }
+                fclose($connection);
+            }
+            PHP], [1 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($daemon);
+
+        $dockerHost = getenv('DOCKER_HOST');
+        $tlsVerify = getenv('DOCKER_TLS_VERIFY');
+        putenv('DOCKER_HOST=tcp://' . trim((string) fgets($pipes[1])));
+        // The fake daemon speaks plaintext, so TLS from the surrounding environment must be off.
+        putenv('DOCKER_TLS_VERIFY');
+        try {
+            $info = DockerContainerClient::getDockerClient()->systemInfo();
+        } finally {
+            putenv($dockerHost === false ? 'DOCKER_HOST' : 'DOCKER_HOST=' . $dockerHost);
+            putenv($tlsVerify === false ? 'DOCKER_TLS_VERIFY' : 'DOCKER_TLS_VERIFY=' . $tlsVerify);
+            proc_terminate($daemon);
+        }
+
+        $this->assertSame('started', $info?->getName());
+    }
+
+    public function testStopsRetryingAfterTimeout(): void
+    {
+        $request = Psr17FactoryDiscovery::findRequestFactory()->createRequest('GET', '/info');
+        $dropped = new BrokenPipeException('Cannot read the response', $request);
+        $this->injectFailingFactory([$dropped, $dropped], $calls);
+
+        try {
+            DockerContainerClientWithoutStartupWait::getDockerClient();
+            $this->fail('Expected the connection error');
+        } catch (BrokenPipeException $e) {
+            $this->assertSame($dropped, $e);
+            $this->assertSame(1, $calls);
+        }
+    }
+
+    public function testDoesNotRetryRefusedConnection(): void
+    {
+        $request = Psr17FactoryDiscovery::findRequestFactory()->createRequest('GET', '/info');
+        $refused = new ConnectionException('Connection refused', $request);
+        $this->injectFailingFactory([$refused], $calls);
+
+        try {
+            DockerContainerClient::getDockerClient();
+            $this->fail('Expected the connection error');
+        } catch (ConnectionException $e) {
+            $this->assertSame($refused, $e);
+            $this->assertSame(1, $calls);
+        }
     }
 }
