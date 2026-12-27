@@ -96,6 +96,34 @@ class DockerAuthConfig
     }
 
     /**
+     * Auth configs for all configured registries plus the given extra registries,
+     * keyed by registry for use in Docker's X-Registry-Config header.
+     *
+     * @param list<string> $extraRegistries
+     * @return array<string, array{username: string, password: string}>
+     */
+    public function getAuthConfigs(array $extraRegistries = []): array
+    {
+        $candidates = array_unique(array_merge(
+            array_keys($this->auths),
+            array_keys($this->credHelpers),
+            $extraRegistries
+        ));
+
+        $configs = [];
+        foreach ($candidates as $registry) {
+            $credentials = $this->getAuthForRegistry($registry);
+            if ($credentials === null) {
+                continue;
+            }
+
+            $configs[$this->normalizeRegistry($registry)] = $credentials;
+        }
+
+        return $configs;
+    }
+
+    /**
      * Load Docker configuration from environment or default paths
      */
     private function loadConfig(): void
@@ -232,8 +260,9 @@ class DockerAuthConfig
         }
 
         $normalized = rtrim($normalized, '/');
+        $host = explode('/', $normalized, 2)[0];
 
-        if ($normalized === 'docker.io' || $normalized === 'index.docker.io' || $normalized === 'registry-1.docker.io') {
+        if ($host === 'docker.io' || $host === 'index.docker.io' || $host === 'registry-1.docker.io') {
             return 'https://index.docker.io/v1/';
         }
 

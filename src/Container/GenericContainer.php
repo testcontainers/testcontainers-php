@@ -20,6 +20,7 @@ use InvalidArgumentException;
 use RuntimeException;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Exception\ContainerException;
+use Testcontainers\Image\ImageFromDockerfile;
 use Testcontainers\Utils\DockerImageName;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
 use Testcontainers\Utils\PortGenerator\RandomUniquePortGenerator;
@@ -35,6 +36,8 @@ class GenericContainer implements TestContainer
     protected Docker $dockerClient;
 
     protected string $image;
+
+    private ?ImageFromDockerfile $imageFromDockerfile = null;
 
     protected ?string $name = null;
 
@@ -131,11 +134,16 @@ class GenericContainer implements TestContainer
     /**
      * @throws InvalidArgumentException If the image name is not a valid Docker image name.
      */
-    public function __construct(string $image)
+    public function __construct(string|ImageFromDockerfile $image)
     {
-        DockerImageName::parse($image)->assertValid();
+        if ($image instanceof ImageFromDockerfile) {
+            $this->imageFromDockerfile = $image;
+            $this->image = '';
+        } else {
+            DockerImageName::parse($image)->assertValid();
+            $this->image = $image;
+        }
 
-        $this->image = $image;
         $this->dockerClient = DockerContainerClient::getDockerClient();
         $this->waitStrategy = new WaitForContainer();
         $this->portGenerator = $this->defaultPortGenerator = new RandomUniquePortGenerator();
@@ -415,6 +423,9 @@ class GenericContainer implements TestContainer
     public function start(): StartedGenericContainer
     {
         $this->startAttempts++;
+        if ($this->image === '' && $this->imageFromDockerfile !== null) {
+            $this->image = $this->imageFromDockerfile->build($this->platform);
+        }
         $containerConfig = $this->createContainerConfig();
         foreach ($this->createContainerModifiers as $modifier) {
             $modifier($containerConfig);
@@ -433,7 +444,12 @@ class GenericContainer implements TestContainer
             $this->id = $containerCreateResponse?->getId() ?? '';
         } catch (ContainerCreateNotFoundException) {
             if ($this->startAttempts >= self::MAX_START_ATTEMPTS) {
-                throw new RuntimeException("Failed to start container after pulling image.");
+                $action = $this->imageFromDockerfile !== null ? 'building' : 'pulling';
+                throw new RuntimeException("Failed to start container after {$action} image.");
+            }
+            if ($this->imageFromDockerfile !== null) {
+                $this->image = '';
+                return $this->start();
             }
             // If the image is not found, pull it and try again
             // TODO: add withPullPolicy support

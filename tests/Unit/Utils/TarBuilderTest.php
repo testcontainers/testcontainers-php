@@ -170,6 +170,42 @@ class TarBuilderTest extends TestCase
         $this->assertCount(0, $scanned, 'Expected no files after clear()');
     }
 
+    public function testShouldPreserveSourceFileModeWhenNotSpecified(): void
+    {
+        $sourceFile = $this->tempDir . '/script.sh';
+        file_put_contents($sourceFile, "#!/bin/sh\n");
+        chmod($sourceFile, 0o755);
+
+        $tarBuilder = new TarBuilder();
+        $tarBuilder->addFile($sourceFile, 'script.sh');
+        $tarPath = $tarBuilder->buildTarArchive();
+
+        $extractDir = $this->tempDir . '/extractModes';
+        mkdir($extractDir);
+        $this->extractTar($tarPath, $extractDir);
+
+        $perms = substr(sprintf('%o', fileperms($extractDir . '/script.sh')), -3);
+        $this->assertSame('755', $perms, 'Expected source file mode to be preserved');
+    }
+
+    public function testShouldAddDirectoryAtContextRoot(): void
+    {
+        $localDir = $this->tempDir . '/context';
+        mkdir($localDir);
+        file_put_contents($localDir . '/file.txt', 'root file');
+
+        $tarBuilder = new TarBuilder();
+        $tarBuilder->addDirectory($localDir, '');
+        $tarPath = $tarBuilder->buildTarArchive();
+
+        $extractDir = $this->tempDir . '/extractRoot';
+        mkdir($extractDir);
+        $this->extractTar($tarPath, $extractDir);
+
+        $this->assertFileExists($extractDir . '/file.txt');
+        $this->assertSame('root file', file_get_contents($extractDir . '/file.txt'));
+    }
+
     /**
      * Helper function to extract a .tar for verification.
      */

@@ -202,9 +202,7 @@ class TarBuilder
             if (!copy($source, $destPath)) {
                 throw new RuntimeException("Failed to copy file $source to $destPath");
             }
-            if ($mode !== null) {
-                chmod($destPath, $mode);
-            }
+            $this->applyMode($destPath, $mode, $source);
         }
     }
 
@@ -224,8 +222,8 @@ class TarBuilder
             $destPath = $this->makeDestPath($tempDir, $target);
             $this->copyDirectoryRecursively($source, $destPath);
 
-            if ($mode !== null) {
-                chmod($destPath, $mode);
+            if (trim($target, '/.') !== '') {
+                $this->applyMode($destPath, $mode, $source);
             }
         }
     }
@@ -262,6 +260,8 @@ class TarBuilder
             RecursiveIteratorIterator::SELF_FIRST
         );
 
+        $copiedDirectories = [];
+
         foreach ($iterator as $item) {
             if (!$item instanceof SplFileInfo) {
                 continue;
@@ -279,15 +279,40 @@ class TarBuilder
                 if (!mkdir($targetPath, 0o777, true) && !is_dir($targetPath)) {
                     throw new RuntimeException(sprintf('Directory "%s" was not created', $targetPath));
                 }
+                // Applied after the contents are copied, so a read-only source dir doesn't block them
+                $copiedDirectories[] = [$targetPath, $item->getPathname()];
             } else {
                 copy($item->getPathname(), $targetPath);
+                $this->applyMode($targetPath, null, $item->getPathname());
             }
+        }
+
+        foreach (array_reverse($copiedDirectories) as [$path, $sourcePath]) {
+            $this->applyMode($path, null, $sourcePath);
         }
     }
 
     private function makeDestPath(string $tempDir, string $target): string
     {
-        return rtrim($tempDir, '/') . '/' . ltrim($target, '/');
+        $relative = ltrim($target, '/');
+        if ($relative === '' || $relative === '.') {
+            return rtrim($tempDir, '/');
+        }
+
+        return rtrim($tempDir, '/') . '/' . $relative;
+    }
+
+    private function applyMode(string $path, ?int $mode, string $source): void
+    {
+        if ($mode === null) {
+            $perms = @fileperms($source);
+            if ($perms === false) {
+                return;
+            }
+            $mode = $perms & 0o777;
+        }
+
+        @chmod($path, $mode);
     }
 
     private function ensureParentDir(string $path): void
