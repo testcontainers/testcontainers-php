@@ -8,8 +8,14 @@ use Testcontainers\Container\StartedTestContainer;
 
 abstract class BaseWaitStrategy implements WaitStrategy
 {
-    public function __construct(protected int $timeout = 10000, protected int $pollInterval = 500)
-    {
+    public const DEFAULT_TIMEOUT = 60_000;
+
+    public const DEFAULT_POLL_INTERVAL = 500;
+
+    public function __construct(
+        protected int $timeout = self::DEFAULT_TIMEOUT,
+        protected int $pollInterval = self::DEFAULT_POLL_INTERVAL
+    ) {
     }
 
     abstract public function wait(StartedTestContainer $container): void;

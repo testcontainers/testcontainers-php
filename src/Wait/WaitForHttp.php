@@ -37,8 +37,8 @@ class WaitForHttp extends BaseWaitStrategy
 
     public function __construct(
         protected ?int $containerPort = null,
-        int $timeout = 10000,
-        int $pollInterval = 500
+        int $timeout = self::DEFAULT_TIMEOUT,
+        int $pollInterval = self::DEFAULT_POLL_INTERVAL
     ) {
         parent::__construct($timeout, $pollInterval);
     }
