@@ -171,6 +171,35 @@ class DockerAuthConfigTest extends TestCase
         }
     }
 
+    public function testGetAuthConfigsIncludesConfiguredRegistries(): void
+    {
+        $config = [
+            'auths' => [
+                'https://index.docker.io/v1/' => [
+                    'auth' => base64_encode('user:pass'),
+                ],
+                'configured.example.com' => [
+                    'username' => 'configured-user',
+                    'password' => 'configured-pass',
+                ],
+            ],
+        ];
+
+        putenv('DOCKER_AUTH_CONFIG=' . json_encode($config));
+
+        $configs = (new DockerAuthConfig())->getAuthConfigs(['unknown.example.com']);
+
+        $this->assertSame(
+            ['username' => 'user', 'password' => 'pass'],
+            $configs['https://index.docker.io/v1/'] ?? null
+        );
+        $this->assertSame(
+            ['username' => 'configured-user', 'password' => 'configured-pass'],
+            $configs['configured.example.com'] ?? null
+        );
+        $this->assertArrayNotHasKey('unknown.example.com', $configs);
+    }
+
     public function testEmptyConfig(): void
     {
         putenv('DOCKER_AUTH_CONFIG={}');

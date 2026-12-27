@@ -44,6 +44,7 @@ nav:
       - Usage: quickstart/usage.md
   - Features:
       - Containers: features/containers.md
+      - Building images: features/building-images.md
       - Wait strategies: features/wait-strategies.md
       - Networking: features/networking.md
   - Modules:

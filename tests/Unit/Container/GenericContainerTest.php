@@ -26,6 +26,8 @@ use Testcontainers\Container\GenericContainer;
 use Testcontainers\Container\StartedTestContainer;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Exception\ContainerWaitingTimeoutException;
+use Testcontainers\Image\ImageFromDockerfile;
+use Testcontainers\Tests\Fixtures\TestBuildStream;
 use Testcontainers\Utils\DockerAuthConfig;
 use Testcontainers\Utils\PortGenerator\FixedPortGenerator;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
@@ -506,6 +508,94 @@ class GenericContainerTest extends TestCase
         $container = (new GenericContainer('alpine'))->withWait($this->waitThatThrows(null));
 
         self::assertSame(self::CONTAINER_ID, $container->start()->getId());
+    }
+
+    public function testBuildsImageFromDockerfileBeforeCreate(): void
+    {
+        putenv('DOCKER_AUTH_CONFIG={}');
+        DockerAuthConfig::resetInstance();
+
+        $buildQueries = [];
+        $createdBodies = [];
+        $stream = new TestBuildStream();
+        $docker = $this->createMock(DockerClient::class);
+        $docker->expects(self::once())->method('imageBuild')->willReturnCallback(
+            function (mixed $body, array $queryParameters) use (&$buildQueries, $stream): TestBuildStream {
+                $buildQueries[] = $queryParameters;
+
+                return $stream;
+            }
+        );
+        $docker->expects(self::once())->method('containerCreate')->willReturnCallback(
+            function (ContainersCreatePostBody $body) use (&$createdBodies): never {
+                $createdBodies[] = $body;
+                throw new RuntimeException('created');
+            }
+        );
+        DockerContainerClient::setDockerClient($docker);
+
+        $image = (new ImageFromDockerfile())
+            ->withFileFromString('Dockerfile', "FROM scratch\n")
+            ->withTag('built-app:test')
+            ->withPlatform('linux/amd64');
+        $container = (new GenericContainer($image))->withPlatform('linux/arm64');
+
+        try {
+            $container->start();
+            self::fail('Expected the create request to be intercepted');
+        } catch (RuntimeException $e) {
+            self::assertSame('created', $e->getMessage());
+        }
+
+        self::assertSame('built-app:test', $createdBodies[0]->getImage());
+        self::assertSame([[
+            't' => 'built-app:test',
+            'dockerfile' => 'Dockerfile',
+            'platform' => 'linux/arm64',
+        ]], $buildQueries);
+    }
+
+    public function testRebuildsDockerfileImageWhenCreateReportsMissingImage(): void
+    {
+        putenv('DOCKER_AUTH_CONFIG={}');
+        DockerAuthConfig::resetInstance();
+
+        $buildCount = 0;
+        $attempts = 0;
+        $stream = new TestBuildStream();
+        $docker = $this->createMock(DockerClient::class);
+        $docker->expects(self::exactly(2))->method('imageBuild')->willReturnCallback(
+            function () use (&$buildCount, $stream): TestBuildStream {
+                $buildCount++;
+
+                return $stream;
+            }
+        );
+        $docker->expects(self::never())->method('imageCreate');
+        $docker->expects(self::exactly(2))->method('containerCreate')->willReturnCallback(
+            function () use (&$attempts): never {
+                $attempts++;
+                if ($attempts === 1) {
+                    throw new ContainerCreateNotFoundException(new ErrorResponse(), $this->createMock(ResponseInterface::class));
+                }
+                throw new RuntimeException('created');
+            }
+        );
+        DockerContainerClient::setDockerClient($docker);
+
+        $image = (new ImageFromDockerfile())
+            ->withFileFromString('Dockerfile', 'FROM scratch')
+            ->withTag('built-app:test');
+        $container = new GenericContainer($image);
+
+        try {
+            $container->start();
+            self::fail('Expected the create request to be intercepted');
+        } catch (RuntimeException $e) {
+            self::assertSame('created', $e->getMessage());
+        }
+
+        self::assertSame(2, $buildCount);
     }
 
     /**

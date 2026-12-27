@@ -16,6 +16,8 @@ $container = (new GenericContainer('alpine:3.20'))
 
 The image name can include a registry, a tag, and a digest, for example `registry.example.com:5000/team/app:1.0@sha256:…`. A digest pins the exact image that gets pulled. Invalid names, such as ones with uppercase letters, are rejected by the constructor with an `InvalidArgumentException`.
 
+To build the image from a Dockerfile or Containerfile instead, see [Building images](building-images.md).
+
 ## Common container options
 
 ### Environment variables
@@ -148,4 +150,4 @@ $container->stop();
 
 `stop()` stops and removes the container, together with its anonymous volumes. Named volumes and bind mounts are kept.
 
-Related docs: [wait strategies](wait-strategies.md), [networking](networking.md).
+Related docs: [building images](building-images.md), [wait strategies](wait-strategies.md), [networking](networking.md).
