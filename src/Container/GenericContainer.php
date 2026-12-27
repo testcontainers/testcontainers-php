@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace Testcontainers\Container;
 
 use Closure;
+use Docker\API\Exception\ApiException;
 use Docker\API\Exception\ContainerCreateNotFoundException;
+use Docker\API\Exception\ImageCreateInternalServerErrorException;
+use Docker\API\Exception\ImageCreateNotFoundException;
 use Docker\API\Model\ContainerCreateResponse;
 use Docker\API\Model\ContainersCreatePostBody;
+use Docker\API\Model\CreateImageInfo;
 use Docker\API\Model\EndpointSettings;
 use Docker\API\Model\HealthConfig;
 use Docker\API\Model\HostConfig;
@@ -15,7 +19,9 @@ use Docker\API\Model\Mount;
 use Docker\API\Model\NetworkingConfig;
 use Docker\API\Model\PortBinding;
 use Docker\Docker;
+use Docker\Exception\UnexpectedStatusCodeException;
 use Docker\Stream\CreateImageStream;
+use Docker\Stream\FrameError;
 use InvalidArgumentException;
 use RuntimeException;
 use Testcontainers\ContainerClient\DockerContainerClient;
@@ -715,8 +721,50 @@ class GenericContainer implements TestContainer
             $queryParameters['platform'] = $this->platform;
         }
 
-        /** @var CreateImageStream $imageCreateResponse */
-        $imageCreateResponse = $this->dockerClient->imageCreate(null, $queryParameters, $headers);
+        try {
+            /** @var CreateImageStream|null $imageCreateResponse */
+            $imageCreateResponse = $this->dockerClient->imageCreate(null, $queryParameters, $headers);
+        } catch (ApiException $e) {
+            throw new RuntimeException(
+                sprintf('Failed to pull image "%s": %s', $this->image, $this->describePullError($e)),
+                0,
+                $e
+            );
+        }
+
+        if ($imageCreateResponse === null) {
+            throw new RuntimeException(
+                sprintf('Failed to pull image "%s": repository does not exist or no read access', $this->image)
+            );
+        }
+
+        $pullError = null;
+        $imageCreateResponse->onFrame(static function (CreateImageInfo $frame) use (&$pullError): void {
+            $message = FrameError::message($frame);
+            if ($message !== null) {
+                $pullError ??= $message;
+            }
+        });
         $imageCreateResponse->wait();
+
+        if ($pullError !== null) {
+            throw new RuntimeException(sprintf('Failed to pull image "%s": %s', $this->image, $pullError));
+        }
+    }
+
+    private function describePullError(ApiException $e): string
+    {
+        if ($e instanceof UnexpectedStatusCodeException) {
+            return $e->getErrorMessage();
+        }
+
+        if ($e instanceof ImageCreateNotFoundException || $e instanceof ImageCreateInternalServerErrorException) {
+            $message = $e->getErrorResponse()->getMessage();
+            if (is_string($message) && $message !== '') {
+                return $message;
+            }
+        }
+
+        return $e->getMessage();
     }
 }
