@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Unit\Container;
 
 use Docker\API\Exception\ContainerCreateNotFoundException;
+use Docker\API\Exception\ImageCreateNotFoundException;
 use Docker\API\Model\ContainerCreateResponse;
 use Docker\API\Model\ContainersCreatePostBody;
+use Docker\API\Model\CreateImageInfo;
+use Docker\API\Model\ErrorDetail;
 use Docker\API\Model\ErrorResponse;
 use Docker\API\Model\HostConfig;
 use Docker\Docker as DockerClient;
+use Docker\Exception\UnexpectedClientErrorException;
 use Docker\Stream\CreateImageStream;
 use Docker\Stream\DockerRawStream;
 use InvalidArgumentException;
@@ -26,6 +30,8 @@ use Testcontainers\Container\GenericContainer;
 use Testcontainers\Container\StartedTestContainer;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Exception\ContainerWaitingTimeoutException;
+use Testcontainers\Exception\ImagePullException;
+use Testcontainers\Exception\ImagePullUnauthorizedException;
 use Testcontainers\Utils\DockerAuthConfig;
 use Testcontainers\Utils\PortGenerator\FixedPortGenerator;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
@@ -262,6 +268,177 @@ class GenericContainerTest extends TestCase
         $this->startAndCaptureCreate(new GenericContainer('alpine'));
 
         self::assertSame([[]], $this->createQueries);
+    }
+
+    public function testPullFailureIncludesHttpErrorMessage(): void
+    {
+        $failure = new UnexpectedClientErrorException(
+            'POST',
+            '/images/create',
+            'authentication required - incorrect username or password',
+            new Response(401, ['Content-Type' => 'application/json'], '{"message":"authentication required"}')
+        );
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willThrowException($failure);
+
+        try {
+            $this->createPullableContainer('registry.example.com/team/app:1.0')->pull();
+            self::fail('Expected pulling the image to fail');
+        } catch (ImagePullUnauthorizedException $e) {
+            self::assertSame(
+                "Failed to pull image \"registry.example.com/team/app:1.0\": authentication required - incorrect username or password\n"
+                . 'Authenticate with registry.example.com, for example by running "docker login registry.example.com" or setting DOCKER_AUTH_CONFIG.',
+                $e->getMessage()
+            );
+            self::assertSame('registry.example.com/team/app:1.0', $e->getImage());
+            self::assertSame('registry.example.com', $e->getRegistry());
+            self::assertSame($failure, $e->getPrevious());
+        }
+    }
+
+    public function testForbiddenPullFailureUsesUnauthorizedException(): void
+    {
+        $failure = new UnexpectedClientErrorException(
+            'POST',
+            '/images/create',
+            'access to the resource is denied',
+            new Response(403, ['Content-Type' => 'application/json'], '{"message":"access to the resource is denied"}')
+        );
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willThrowException($failure);
+
+        $this->expectException(ImagePullUnauthorizedException::class);
+
+        $this->createPullableContainer('alpine')->pull();
+    }
+
+    public function testDockerHubUnauthorizedMessageSuggestsPlainDockerLogin(): void
+    {
+        $failure = new UnexpectedClientErrorException(
+            'POST',
+            '/images/create',
+            'pull access denied',
+            new Response(401, ['Content-Type' => 'application/json'], '{"message":"pull access denied"}')
+        );
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willThrowException($failure);
+
+        try {
+            $this->createPullableContainer('shyim/private-image')->pull();
+            self::fail('Expected pulling the image to fail');
+        } catch (ImagePullUnauthorizedException $e) {
+            self::assertSame('docker.io', $e->getRegistry());
+            self::assertStringContainsString('running "docker login"', $e->getMessage());
+        }
+    }
+
+    public function testPullFailureIncludesNotFoundErrorMessage(): void
+    {
+        $failure = new ImageCreateNotFoundException(
+            (new ErrorResponse())->setMessage('pull access denied for missing/repo, repository does not exist or may require \'docker login\''),
+            new Response(404, ['Content-Type' => 'application/json'], '{}')
+        );
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willThrowException($failure);
+
+        try {
+            $this->createPullableContainer('missing/repo')->pull();
+            self::fail('Expected pulling the image to fail');
+        } catch (ImagePullException $e) {
+            self::assertNotInstanceOf(ImagePullUnauthorizedException::class, $e);
+            self::assertSame(
+                'Failed to pull image "missing/repo": pull access denied for missing/repo, repository does not exist or may require \'docker login\'',
+                $e->getMessage()
+            );
+            self::assertSame('missing/repo', $e->getImage());
+            self::assertSame($failure, $e->getPrevious());
+        }
+    }
+
+    public function testPullFailureFallsBackToNotFoundMessageWithoutErrorBody(): void
+    {
+        $failure = new ImageCreateNotFoundException(
+            new ErrorResponse(),
+            new Response(404, ['Content-Type' => 'application/json'], '{}')
+        );
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willThrowException($failure);
+
+        try {
+            $this->createPullableContainer('missing/repo')->pull();
+            self::fail('Expected pulling the image to fail');
+        } catch (ImagePullException $e) {
+            self::assertSame(
+                'Failed to pull image "missing/repo": repository does not exist or no read access',
+                $e->getMessage()
+            );
+        }
+    }
+
+    public function testPullFailureWhenDockerReturnsNoStream(): void
+    {
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willReturn(null);
+
+        $this->expectException(ImagePullException::class);
+        $this->expectExceptionMessage('Failed to pull image "missing/repo": repository does not exist or no read access');
+
+        $this->createPullableContainer('missing/repo')->pull();
+    }
+
+    /**
+     * @dataProvider pullErrorFrames
+     */
+    public function testPullFailureIncludesStreamError(CreateImageInfo $frame, string $expectedMessage): void
+    {
+        $stream = $this->createMock(CreateImageStream::class);
+        $stream->method('onFrame')->willReturnCallback(static function (callable $onFrame) use ($frame): void {
+            $onFrame($frame);
+        });
+        $stream->expects(self::once())->method('wait');
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willReturn($stream);
+
+        $this->expectException(ImagePullException::class);
+        $this->expectExceptionMessage('Failed to pull image "registry.example.com/team/app:1.0": ' . $expectedMessage);
+
+        $this->createPullableContainer('registry.example.com/team/app:1.0')->pull();
+    }
+
+    public function testUnauthorizedStreamErrorUsesUnauthorizedException(): void
+    {
+        $frame = (new CreateImageInfo())->setErrorDetail((new ErrorDetail())->setMessage('unauthorized: authentication required'));
+        $stream = $this->createMock(CreateImageStream::class);
+        $stream->method('onFrame')->willReturnCallback(static function (callable $onFrame) use ($frame): void {
+            $onFrame($frame);
+        });
+        $docker = $this->useDockerForPull();
+        $docker->method('imageCreate')->willReturn($stream);
+
+        try {
+            $this->createPullableContainer('registry.example.com/team/app:1.0')->pull();
+            self::fail('Expected pulling the image to fail');
+        } catch (ImagePullUnauthorizedException $e) {
+            self::assertStringContainsString('unauthorized: authentication required', $e->getMessage());
+            self::assertStringContainsString('docker login registry.example.com', $e->getMessage());
+        }
+    }
+
+    /**
+     * @return array<string, array{CreateImageInfo, string}>
+     */
+    public static function pullErrorFrames(): array
+    {
+        return [
+            'error detail' => [
+                (new CreateImageInfo())->setErrorDetail((new ErrorDetail())->setMessage('manifest for image not found')),
+                'manifest for image not found',
+            ],
+            'deprecated error field' => [
+                (new CreateImageInfo())->setError('failed to register layer'),
+                'failed to register layer',
+            ],
+        ];
     }
 
     public function testCreateContainerModifierAcceptsFirstClassCallable(): void
@@ -594,6 +771,23 @@ class GenericContainerTest extends TestCase
         $body->setUser('modified');
     }
 
+    private function useDockerForPull(): DockerClient&MockObject
+    {
+        // No saved logins, so pulling doesn't run a credential helper
+        putenv('DOCKER_AUTH_CONFIG={}');
+        DockerAuthConfig::resetInstance();
+
+        $docker = $this->createMock(DockerClient::class);
+        DockerContainerClient::setDockerClient($docker);
+
+        return $docker;
+    }
+
+    private function createPullableContainer(string $image): PullableGenericContainer
+    {
+        return new PullableGenericContainer($image);
+    }
+
     private function startAndCaptureCreate(GenericContainer $container): ContainersCreatePostBody
     {
         try {
@@ -608,5 +802,13 @@ class GenericContainerTest extends TestCase
         self::assertInstanceOf(ContainersCreatePostBody::class, $body, 'No container create request was sent');
 
         return $body;
+    }
+}
+
+class PullableGenericContainer extends GenericContainer
+{
+    public function pull(): void
+    {
+        $this->pullImage();
     }
 }
