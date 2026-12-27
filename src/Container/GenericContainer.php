@@ -9,6 +9,7 @@ use Docker\API\Exception\ApiException;
 use Docker\API\Exception\ContainerCreateNotFoundException;
 use Docker\API\Exception\ImageCreateInternalServerErrorException;
 use Docker\API\Exception\ImageCreateNotFoundException;
+use Docker\API\Exception\WithResponseInterface;
 use Docker\API\Model\ContainerCreateResponse;
 use Docker\API\Model\ContainersCreatePostBody;
 use Docker\API\Model\CreateImageInfo;
@@ -26,6 +27,8 @@ use InvalidArgumentException;
 use RuntimeException;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Exception\ContainerException;
+use Testcontainers\Exception\ImagePullException;
+use Testcontainers\Exception\ImagePullUnauthorizedException;
 use Testcontainers\Utils\DockerImageName;
 use Testcontainers\Utils\PortGenerator\PortGenerator;
 use Testcontainers\Utils\PortGenerator\RandomUniquePortGenerator;
@@ -725,17 +728,11 @@ class GenericContainer implements TestContainer
             /** @var CreateImageStream|null $imageCreateResponse */
             $imageCreateResponse = $this->dockerClient->imageCreate(null, $queryParameters, $headers);
         } catch (ApiException $e) {
-            throw new RuntimeException(
-                sprintf('Failed to pull image "%s": %s', $this->image, $this->describePullError($e)),
-                0,
-                $e
-            );
+            throw $this->createPullException($this->describePullError($e), $this->getPullStatus($e), $e);
         }
 
         if ($imageCreateResponse === null) {
-            throw new RuntimeException(
-                sprintf('Failed to pull image "%s": repository does not exist or no read access', $this->image)
-            );
+            throw new ImagePullException($this->image, 'repository does not exist or no read access');
         }
 
         $pullError = null;
@@ -748,8 +745,40 @@ class GenericContainer implements TestContainer
         $imageCreateResponse->wait();
 
         if ($pullError !== null) {
-            throw new RuntimeException(sprintf('Failed to pull image "%s": %s', $this->image, $pullError));
+            throw $this->createPullException($pullError, null);
         }
+    }
+
+    private function createPullException(string $reason, ?int $statusCode, ?Throwable $previous = null): ImagePullException
+    {
+        if ($this->isUnauthorizedPullError($reason, $statusCode)) {
+            return new ImagePullUnauthorizedException(
+                $this->image,
+                DockerAuthConfig::getRegistryFromImage($this->image),
+                $reason,
+                $previous
+            );
+        }
+
+        return new ImagePullException($this->image, $reason, $previous);
+    }
+
+    private function isUnauthorizedPullError(string $reason, ?int $statusCode): bool
+    {
+        if ($statusCode !== null) {
+            return $statusCode === 401 || $statusCode === 403;
+        }
+
+        return preg_match('/unauthorized|authentication required|incorrect username or password|denied/i', $reason) === 1;
+    }
+
+    private function getPullStatus(ApiException $e): ?int
+    {
+        if ($e instanceof WithResponseInterface) {
+            return $e->getResponse()?->getStatusCode();
+        }
+
+        return null;
     }
 
     private function describePullError(ApiException $e): string
