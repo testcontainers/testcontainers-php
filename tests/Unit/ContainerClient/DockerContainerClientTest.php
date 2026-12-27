@@ -393,11 +393,15 @@ class DockerContainerClientTest extends TestCase
         $this->assertIsResource($daemon);
 
         $dockerHost = getenv('DOCKER_HOST');
+        $tlsVerify = getenv('DOCKER_TLS_VERIFY');
         putenv('DOCKER_HOST=tcp://' . trim((string) fgets($pipes[1])));
+        // The fake daemon speaks plaintext, so TLS from the surrounding environment must be off.
+        putenv('DOCKER_TLS_VERIFY');
         try {
             $info = DockerContainerClient::getDockerClient()->systemInfo();
         } finally {
             putenv($dockerHost === false ? 'DOCKER_HOST' : 'DOCKER_HOST=' . $dockerHost);
+            putenv($tlsVerify === false ? 'DOCKER_TLS_VERIFY' : 'DOCKER_TLS_VERIFY=' . $tlsVerify);
             proc_terminate($daemon);
         }
 
