@@ -15,8 +15,8 @@ class WaitForLog extends BaseWaitStrategy
     public function __construct(
         protected string $message,
         protected bool $enableRegex = false,
-        int $timeout = 10000,
-        int $pollInterval = 500
+        int $timeout = self::DEFAULT_TIMEOUT,
+        int $pollInterval = self::DEFAULT_POLL_INTERVAL
     ) {
         parent::__construct($timeout, $pollInterval);
     }
