@@ -14,15 +14,15 @@ declare(strict_types=1);
 use Testcontainers\Modules\PostgresContainer;
 
 $container = (new PostgresContainer())
-    ->withPostgresUser('bar')
-    ->withPostgresDatabase('foo')
+    ->withUsername('bar')
+    ->withDatabaseName('foo')
     ->start();
 
 try {
     $pdo = new PDO(
-        sprintf('pgsql:host=%s;port=%d;dbname=foo', $container->getHost(), $container->getFirstMappedPort()),
-        'bar',
-        'test',
+        $container->getPdoDsn(),
+        $container->getUsername(),
+        $container->getPassword(),
     );
 
     $query = $pdo->query('SELECT datname FROM pg_database');

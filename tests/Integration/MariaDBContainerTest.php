@@ -5,27 +5,28 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Integration;
 
 use Testcontainers\Modules\MariaDBContainer;
+use Testcontainers\Modules\StartedRdbmsContainer;
 
 class MariaDBContainerTest extends ContainerTestCase
 {
     public function setUp(): void
     {
         $this->container = (new MariaDBContainer())
-            ->withMariaDBDatabase('foo')
-            ->withMariaDBUser('bar', 'baz')
+            ->withDatabaseName('foo')
+            ->withUsername('bar')
+            ->withPassword('baz')
             ->start();
     }
 
     public function testMariaDBContainer(): void
     {
+        $container = $this->container;
+        self::assertInstanceOf(StartedRdbmsContainer::class, $container);
+
         $pdo = new \PDO(
-            sprintf(
-                'mysql:host=%s;port=%d',
-                $this->container->getHost(),
-                $this->container->getFirstMappedPort()
-            ),
-            'bar',
-            'baz',
+            $container->getPdoDsn(),
+            $container->getUsername(),
+            $container->getPassword(),
         );
 
         $query = $pdo->query('SHOW databases');
