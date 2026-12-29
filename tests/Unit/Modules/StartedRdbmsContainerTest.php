@@ -42,7 +42,7 @@ class StartedRdbmsContainerTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, string, string, int, string, string, string, string, string}>
+     * @return array<string, array{string, string, string, int, ?string, ?string, ?string, string, string}>
      */
     public static function containers(): array
     {
@@ -50,57 +50,101 @@ class StartedRdbmsContainerTest extends TestCase
             'mysql' => [
                 'tcp://docker.example:2375',
                 'mysql',
-                'mysql',
+                'pdo-mysql',
                 3306,
                 'foo',
                 'bar',
                 'baz',
                 'mysql:host=docker.example;port=49153;dbname=foo',
-                'mysql://bar:baz@docker.example:49153/foo',
+                'pdo-mysql://bar:baz@docker.example:49153/foo',
             ],
             'postgres' => [
                 'tcp://docker.example:2375',
                 'pgsql',
-                'postgresql',
+                'pdo-pgsql',
                 5432,
                 'foo',
                 'user',
                 'p@ss',
                 'pgsql:host=docker.example;port=49153;dbname=foo',
-                'postgresql://user:p%40ss@docker.example:49153/foo',
+                'pdo-pgsql://user:p%40ss@docker.example:49153/foo',
             ],
             'mysql database with semicolon' => [
                 'tcp://docker.example:2375',
                 'mysql',
-                'mysql',
+                'pdo-mysql',
                 3306,
                 'sales;archive',
                 'bar',
                 'baz',
                 'mysql:host=docker.example;port=49153;dbname=sales;;archive',
-                'mysql://bar:baz@docker.example:49153/sales%3Barchive',
+                'pdo-mysql://bar:baz@docker.example:49153/sales%3Barchive',
             ],
             'mysql localhost uses tcp' => [
                 'tcp://localhost:2375',
                 'mysql',
-                'mysql',
+                'pdo-mysql',
                 3306,
                 'foo',
                 'bar',
                 'baz',
                 'mysql:host=127.0.0.1;port=49153;dbname=foo',
-                'mysql://bar:baz@127.0.0.1:49153/foo',
+                'pdo-mysql://bar:baz@127.0.0.1:49153/foo',
             ],
             'postgres database with space' => [
                 'tcp://docker.example:2375',
                 'pgsql',
-                'postgresql',
+                'pdo-pgsql',
                 5432,
                 'sales archive',
                 'user',
                 'p@ss',
                 "pgsql:host=docker.example;port=49153;dbname='sales archive'",
-                'postgresql://user:p%40ss@docker.example:49153/sales%20archive',
+                'pdo-pgsql://user:p%40ss@docker.example:49153/sales%20archive',
+            ],
+            'mysql without database' => [
+                'tcp://docker.example:2375',
+                'mysql',
+                'pdo-mysql',
+                3306,
+                null,
+                'bar',
+                'baz',
+                'mysql:host=docker.example;port=49153',
+                'pdo-mysql://bar:baz@docker.example:49153',
+            ],
+            'mysql without readable credentials' => [
+                'tcp://docker.example:2375',
+                'mysql',
+                'pdo-mysql',
+                3306,
+                null,
+                null,
+                null,
+                'mysql:host=docker.example;port=49153',
+                'pdo-mysql://docker.example:49153',
+            ],
+            'mysql ipv6 host' => [
+                'tcp://[::1]:2375',
+                'mysql',
+                'pdo-mysql',
+                3306,
+                'foo',
+                'bar',
+                'baz',
+                'mysql:host=::1;port=49153;dbname=foo',
+                'pdo-mysql://bar:baz@[::1]:49153/foo',
+            ],
+            'postgres ipv6 host' => [
+                'tcp://[::1]:2375',
+                'pgsql',
+                'pdo-pgsql',
+                5432,
+                'foo',
+                'user',
+                'p@ss',
+                'pgsql:host=::1;port=49153;dbname=foo',
+                'pdo-pgsql://user:p%40ss@[::1]:49153/foo',
             ],
         ];
     }
@@ -113,9 +157,9 @@ class StartedRdbmsContainerTest extends TestCase
         string $pdoDriver,
         string $doctrineScheme,
         int $databasePort,
-        string $databaseName,
-        string $username,
-        string $password,
+        ?string $databaseName,
+        ?string $username,
+        ?string $password,
         string $expectedPdoDsn,
         string $expectedDoctrineUrl
     ): void {
@@ -130,9 +174,19 @@ class StartedRdbmsContainerTest extends TestCase
         self::assertSame($expectedDoctrineUrl, $container->getDoctrineDatabaseUrl());
     }
 
+    public function testBracketsBareIpv6HostOverrideInDoctrineUrlAndStripsItInPdoDsn(): void
+    {
+        putenv('TESTCONTAINERS_HOST_OVERRIDE=::1');
+
+        $container = $this->createContainer('pgsql', 'pdo-pgsql', 5432, 'foo', 'user', 'pass');
+
+        self::assertSame('pgsql:host=::1;port=49153;dbname=foo', $container->getPdoDsn());
+        self::assertSame('pdo-pgsql://user:pass@[::1]:49153/foo', $container->getDoctrineDatabaseUrl());
+    }
+
     public function testRejectsSemicolonInPostgresPdoDatabaseName(): void
     {
-        $container = $this->createContainer('pgsql', 'postgresql', 5432, 'sales;archive', 'user', 'pass');
+        $container = $this->createContainer('pgsql', 'pdo-pgsql', 5432, 'sales;archive', 'user', 'pass');
 
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage(
@@ -146,9 +200,9 @@ class StartedRdbmsContainerTest extends TestCase
         string $pdoDriver,
         string $doctrineScheme,
         int $databasePort,
-        string $databaseName,
-        string $username,
-        string $password
+        ?string $databaseName,
+        ?string $username,
+        ?string $password
     ): StartedRdbmsContainer {
         $docker = $this->createMock(DockerClient::class);
         $docker->method('containerInspect')->willReturn(

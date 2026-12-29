@@ -13,6 +13,8 @@ use Testcontainers\Wait\WaitForExec;
  */
 class PostgresContainer extends GenericContainer implements RdbmsContainer
 {
+    use RdbmsEnvironment;
+
     public function __construct(
         string $version = 'latest',
         public readonly string $username = 'test',
@@ -50,19 +52,19 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
         return $this;
     }
 
-    public function getDatabaseName(): string
+    public function getDatabaseName(): ?string
     {
-        return $this->env['POSTGRES_DB'] ?? $this->database;
+        return self::resolveSettings($this->env)[0];
     }
 
-    public function getUsername(): string
+    public function getUsername(): ?string
     {
-        return $this->env['POSTGRES_USER'] ?? $this->username;
+        return self::resolveSettings($this->env)[1];
     }
 
-    public function getPassword(): string
+    public function getPassword(): ?string
     {
-        return $this->env['POSTGRES_PASSWORD'] ?? $this->password;
+        return self::resolveSettings($this->env)[2];
     }
 
     public function getTestQueryString(): string
@@ -72,37 +74,39 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
 
     protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedRdbmsContainer
     {
-        $env = self::parseEnvironment($containerConfig);
+        [$databaseName, $username, $password] = self::resolveSettings(self::parseEnvironment($containerConfig));
 
         return new StartedRdbmsContainer(
             $id,
             pdoDriver: 'pgsql',
-            doctrineScheme: 'postgresql',
+            doctrineScheme: 'pdo-pgsql',
             databasePort: 5432,
-            databaseName: $env['POSTGRES_DB'] ?? $this->database,
-            username: $env['POSTGRES_USER'] ?? $this->username,
-            password: $env['POSTGRES_PASSWORD'] ?? $this->password,
+            databaseName: $databaseName,
+            username: $username,
+            password: $password,
             dockerClient: $this->dockerClient,
         );
     }
 
     /**
-     * @return array<string, string>
+     * @param array<string, string> $env
+     * @return array{?string, ?string, ?string}
      */
-    private static function parseEnvironment(ContainersCreatePostBody $containerConfig): array
+    private static function resolveSettings(array $env): array
     {
-        $env = [];
-        foreach ($containerConfig->getEnv() ?? [] as $entry) {
-            if (!str_contains($entry, '=')) {
-                unset($env[$entry]);
-                continue;
-            }
-
-            $parts = explode('=', $entry, 2);
-            $env[$parts[0]] = $parts[1] ?? '';
+        [$usernameConfigured, $username] = self::readSetting($env, 'POSTGRES_USER');
+        if (!$usernameConfigured) {
+            $username = 'postgres';
         }
 
-        return $env;
+        [$databaseConfigured, $databaseName] = self::readSetting($env, 'POSTGRES_DB');
+        if (!$databaseConfigured) {
+            $databaseName = $username;
+        }
+
+        [, $password] = self::readSetting($env, 'POSTGRES_PASSWORD');
+
+        return [$databaseName, $username, $password];
     }
 
     /**

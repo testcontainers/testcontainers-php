@@ -13,16 +13,13 @@ use Testcontainers\Wait\WaitForExec;
  */
 class MySQLContainer extends GenericContainer implements RdbmsContainer
 {
+    use RdbmsEnvironment;
+
     public function __construct(string $version = 'latest', string $mysqlRootPassword = 'root')
     {
         parent::__construct('mysql:' . $version);
         $this->withExposedPorts(3306);
-        $this->withEnvironment([
-            'MYSQL_ROOT_PASSWORD' => $mysqlRootPassword,
-            'MYSQL_USER' => 'test',
-            'MYSQL_PASSWORD' => 'test',
-            'MYSQL_DATABASE' => 'test',
-        ]);
+        $this->withEnvironment(['MYSQL_ROOT_PASSWORD' => $mysqlRootPassword]);
         $this->withWait(new WaitForExec([
             "mysqladmin",
             "ping",
@@ -51,19 +48,19 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
         return $this;
     }
 
-    public function getDatabaseName(): string
+    public function getDatabaseName(): ?string
     {
-        return $this->env['MYSQL_DATABASE'] ?? 'test';
+        return self::resolveSettings($this->env)[0];
     }
 
-    public function getUsername(): string
+    public function getUsername(): ?string
     {
-        return $this->env['MYSQL_USER'] ?? 'test';
+        return self::resolveSettings($this->env)[1];
     }
 
-    public function getPassword(): string
+    public function getPassword(): ?string
     {
-        return $this->env['MYSQL_PASSWORD'] ?? 'test';
+        return self::resolveSettings($this->env)[2];
     }
 
     public function getTestQueryString(): string
@@ -73,37 +70,39 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
 
     protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedRdbmsContainer
     {
-        $env = self::parseEnvironment($containerConfig);
+        [$databaseName, $username, $password] = self::resolveSettings(self::parseEnvironment($containerConfig));
 
         return new StartedRdbmsContainer(
             $id,
             pdoDriver: 'mysql',
-            doctrineScheme: 'mysql',
+            doctrineScheme: 'pdo-mysql',
             databasePort: 3306,
-            databaseName: $env['MYSQL_DATABASE'] ?? 'test',
-            username: $env['MYSQL_USER'] ?? 'test',
-            password: $env['MYSQL_PASSWORD'] ?? 'test',
+            databaseName: $databaseName,
+            username: $username,
+            password: $password,
             dockerClient: $this->dockerClient,
         );
     }
 
     /**
-     * @return array<string, string>
+     * @param array<string, string> $env
+     * @return array{?string, ?string, ?string}
      */
-    private static function parseEnvironment(ContainersCreatePostBody $containerConfig): array
+    private static function resolveSettings(array $env): array
     {
-        $env = [];
-        foreach ($containerConfig->getEnv() ?? [] as $entry) {
-            if (!str_contains($entry, '=')) {
-                unset($env[$entry]);
-                continue;
-            }
-
-            $parts = explode('=', $entry, 2);
-            $env[$parts[0]] = $parts[1] ?? '';
+        [$usernameConfigured, $username] = self::readSetting($env, 'MYSQL_USER');
+        if (!$usernameConfigured) {
+            $username = 'root';
         }
 
-        return $env;
+        [$passwordConfigured, $password] = self::readSetting($env, 'MYSQL_PASSWORD');
+        if (!$passwordConfigured) {
+            [, $password] = self::readSetting($env, 'MYSQL_ROOT_PASSWORD');
+        }
+
+        [, $databaseName] = self::readSetting($env, 'MYSQL_DATABASE');
+
+        return [$databaseName, $username, $password];
     }
 
     /**

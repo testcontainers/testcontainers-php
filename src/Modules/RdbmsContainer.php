@@ -20,11 +20,11 @@ interface RdbmsContainer extends TestContainer
 
     public function withPassword(string $password): static;
 
-    public function getDatabaseName(): string;
+    public function getDatabaseName(): ?string;
 
-    public function getUsername(): string;
+    public function getUsername(): ?string;
 
-    public function getPassword(): string;
+    public function getPassword(): ?string;
 
     public function getTestQueryString(): string;
 }

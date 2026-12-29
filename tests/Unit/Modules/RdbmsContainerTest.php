@@ -51,7 +51,7 @@ class RdbmsContainerTest extends TestCase
     }
 
     /**
-     * @return array<string, array{Closure(): GenericContainer, string, string, string}>
+     * @return array<string, array{Closure(): GenericContainer, string, string, string, ?string, ?string, ?string}>
      */
     public static function rdbmsContainers(): array
     {
@@ -61,18 +61,27 @@ class RdbmsContainerTest extends TestCase
                 'MYSQL_DATABASE',
                 'MYSQL_USER',
                 'MYSQL_PASSWORD',
+                null,
+                'root',
+                'root',
             ],
             'mariadb' => [
                 static fn (): GenericContainer => new MariaDBContainer(),
                 'MARIADB_DATABASE',
                 'MARIADB_USER',
                 'MARIADB_PASSWORD',
+                null,
+                'root',
+                'root',
             ],
             'postgres' => [
                 static fn (): GenericContainer => new PostgresContainer(),
                 'POSTGRES_DB',
                 'POSTGRES_USER',
                 'POSTGRES_PASSWORD',
+                'test',
+                'test',
+                'test',
             ],
         ];
     }
@@ -84,14 +93,17 @@ class RdbmsContainerTest extends TestCase
         Closure $factory,
         string $databaseEnv,
         string $usernameEnv,
-        string $passwordEnv
+        string $passwordEnv,
+        ?string $defaultDatabase,
+        ?string $defaultUsername,
+        ?string $defaultPassword
     ): void {
         $container = $factory();
         self::assertInstanceOf(RdbmsContainer::class, $container);
 
-        self::assertSame('test', $container->getDatabaseName());
-        self::assertSame('test', $container->getUsername());
-        self::assertSame('test', $container->getPassword());
+        self::assertSame($defaultDatabase, $container->getDatabaseName());
+        self::assertSame($defaultUsername, $container->getUsername());
+        self::assertSame($defaultPassword, $container->getPassword());
         self::assertSame('SELECT 1', $container->getTestQueryString());
 
         $container
@@ -109,20 +121,27 @@ class RdbmsContainerTest extends TestCase
         self::assertContains($passwordEnv . '=baz', $env);
     }
 
-    /**
-     * @dataProvider rdbmsContainers
-     */
-    public function testDefaultEnvironment(
-        Closure $factory,
-        string $databaseEnv,
-        string $usernameEnv,
-        string $passwordEnv
-    ): void {
-        $env = $this->createdEnv($factory());
+    public function testMysqlAndMariaDbDoNotCreateDefaultAccount(): void
+    {
+        $mysqlEnv = $this->createdEnv(new MySQLContainer());
+        self::assertContains('MYSQL_ROOT_PASSWORD=root', $mysqlEnv);
+        self::assertSame([], $this->envEntriesForKeys($mysqlEnv, ['MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_DATABASE']));
 
-        self::assertContains($databaseEnv . '=test', $env);
-        self::assertContains($usernameEnv . '=test', $env);
-        self::assertContains($passwordEnv . '=test', $env);
+        $mariaDbEnv = $this->createdEnv(new MariaDBContainer());
+        self::assertContains('MARIADB_ROOT_PASSWORD=root', $mariaDbEnv);
+        self::assertSame(
+            [],
+            $this->envEntriesForKeys($mariaDbEnv, ['MARIADB_USER', 'MARIADB_PASSWORD', 'MARIADB_DATABASE'])
+        );
+    }
+
+    public function testPostgresDefaultEnvironment(): void
+    {
+        $env = $this->createdEnv(new PostgresContainer());
+
+        self::assertContains('POSTGRES_DB=test', $env);
+        self::assertContains('POSTGRES_USER=test', $env);
+        self::assertContains('POSTGRES_PASSWORD=test', $env);
     }
 
     public function testDeprecatedPrefixedMethodsDelegate(): void
@@ -172,31 +191,58 @@ class RdbmsContainerTest extends TestCase
         string $passwordEnv
     ): void {
         $container = $factory();
+        self::assertInstanceOf(RdbmsContainer::class, $container);
+
         $container->withEnvironment([
             $databaseEnv => 'env_db',
             $usernameEnv => 'env_user',
             $passwordEnv => 'env_pass',
         ]);
 
-        self::assertInstanceOf(RdbmsContainer::class, $container);
         self::assertSame('env_db', $container->getDatabaseName());
         self::assertSame('env_user', $container->getUsername());
         self::assertSame('env_pass', $container->getPassword());
     }
 
+    public function testUnavailableAndAliasedEnvironmentSettings(): void
+    {
+        $mysql = (new MySQLContainer())->withEnvironment([
+            'MYSQL_USER_FILE' => '/run/secrets/user',
+            'MYSQL_PASSWORD_FILE' => '/run/secrets/password',
+            'MYSQL_DATABASE_FILE' => '/run/secrets/database',
+        ]);
+        self::assertNull($mysql->getDatabaseName());
+        self::assertNull($mysql->getUsername());
+        self::assertNull($mysql->getPassword());
+
+        $mariaDbAlias = (new MariaDBContainer())->withEnvironment([
+            'MYSQL_USER' => 'alias_user',
+            'MYSQL_PASSWORD' => 'alias_pass',
+            'MYSQL_DATABASE' => 'alias_db',
+        ]);
+        self::assertSame('alias_db', $mariaDbAlias->getDatabaseName());
+        self::assertSame('alias_user', $mariaDbAlias->getUsername());
+        self::assertSame('alias_pass', $mariaDbAlias->getPassword());
+
+        $mariaDb = (new MariaDBContainer())->withEnvironment([
+            'MARIADB_USER' => 'maria_user',
+            'MYSQL_USER' => 'mysql_user',
+            'MARIADB_PASSWORD' => 'maria_pass',
+            'MYSQL_PASSWORD' => 'mysql_pass',
+            'MARIADB_DATABASE' => 'maria_db',
+            'MYSQL_DATABASE' => 'mysql_db',
+        ]);
+        self::assertSame('maria_db', $mariaDb->getDatabaseName());
+        self::assertSame('maria_user', $mariaDb->getUsername());
+        self::assertSame('maria_pass', $mariaDb->getPassword());
+    }
+
     public function testStartedContainerUsesFinalCreateRequestEnvironment(): void
     {
-        $docker = $this->createMock(DockerClient::class);
-        $docker->method('containerCreate')->willReturn((new ContainerCreateResponse())->setId('container-id'));
-        $docker->method('containerStart');
-        DockerContainerClient::setDockerClient($docker);
+        $this->useDockerCreatingContainer();
 
         $container = (new MySQLContainer())
-            ->withWait(new class () implements WaitStrategy {
-                public function wait(StartedTestContainer $container): void
-                {
-                }
-            })
+            ->withWait($this->waitThatDoesNothing())
             ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
                 $body->setEnv([
                     'MYSQL_ROOT_PASSWORD=root',
@@ -210,6 +256,73 @@ class RdbmsContainerTest extends TestCase
         self::assertSame('modified_db', $started->getDatabaseName());
         self::assertSame('modified_user', $started->getUsername());
         self::assertSame('modified_pass', $started->getPassword());
+    }
+
+    public function testStartedContainerDoesNotReportRemovedOrFileBackedSettings(): void
+    {
+        $this->useDockerCreatingContainer();
+
+        $removed = (new MySQLContainer())
+            ->withWait($this->waitThatDoesNothing())
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                $body->setEnv(['MYSQL_ROOT_PASSWORD=root']);
+            });
+        $started = $removed->start();
+
+        self::assertNull($started->getDatabaseName());
+        self::assertSame('root', $started->getUsername());
+        self::assertSame('root', $started->getPassword());
+
+        $this->useDockerCreatingContainer();
+        $fileBacked = (new MySQLContainer())
+            ->withWait($this->waitThatDoesNothing())
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                $body->setEnv([
+                    'MYSQL_ROOT_PASSWORD=root',
+                    'MYSQL_USER_FILE=/run/secrets/user',
+                    'MYSQL_PASSWORD_FILE=/run/secrets/password',
+                    'MYSQL_DATABASE_FILE=/run/secrets/database',
+                ]);
+            });
+        $started = $fileBacked->start();
+
+        self::assertNull($started->getDatabaseName());
+        self::assertNull($started->getUsername());
+        self::assertNull($started->getPassword());
+    }
+
+    public function testPostgresDerivesDatabaseFromEffectiveUsername(): void
+    {
+        $this->useDockerCreatingContainer();
+
+        $container = (new PostgresContainer())
+            ->withWait($this->waitThatDoesNothing())
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                $body->setEnv([
+                    'POSTGRES_PASSWORD=pass',
+                    'POSTGRES_USER=app',
+                ]);
+            });
+        $started = $container->start();
+
+        self::assertSame('app', $started->getDatabaseName());
+        self::assertSame('app', $started->getUsername());
+        self::assertSame('pass', $started->getPassword());
+
+        $this->useDockerCreatingContainer();
+        $defaultUser = (new PostgresContainer())
+            ->withWait($this->waitThatDoesNothing())
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                $body->setEnv([
+                    'POSTGRES_PASSWORD=pass',
+                    'POSTGRES_USER=',
+                    'POSTGRES_DB=',
+                ]);
+            });
+        $started = $defaultUser->start();
+
+        self::assertSame('postgres', $started->getDatabaseName());
+        self::assertSame('postgres', $started->getUsername());
     }
 
     public function testPostgresPropertiesRemainReadOnly(): void
@@ -302,26 +415,57 @@ class RdbmsContainerTest extends TestCase
 
     public function testStartReturnsStartedRdbmsContainer(): void
     {
-        $docker = $this->createMock(DockerClient::class);
-        $docker->method('containerCreate')->willReturn((new ContainerCreateResponse())->setId('container-id'));
-        $docker->method('containerStart');
-        DockerContainerClient::setDockerClient($docker);
+        $this->useDockerCreatingContainer();
 
         $container = (new MySQLContainer())
             ->withDatabaseName('foo')
             ->withUsername('bar')
             ->withPassword('baz')
-            ->withWait(new class () implements WaitStrategy {
-                public function wait(StartedTestContainer $container): void
-                {
-                }
-            });
+            ->withWait($this->waitThatDoesNothing());
         $started = $container->start();
 
         self::assertSame('container-id', $started->getId());
         self::assertSame('foo', $started->getDatabaseName());
         self::assertSame('bar', $started->getUsername());
         self::assertSame('baz', $started->getPassword());
+    }
+
+    private function useDockerCreatingContainer(): void
+    {
+        $docker = $this->createMock(DockerClient::class);
+        $docker->method('containerCreate')->willReturn((new ContainerCreateResponse())->setId('container-id'));
+        $docker->method('containerStart');
+        DockerContainerClient::setDockerClient($docker);
+    }
+
+    private function waitThatDoesNothing(): WaitStrategy
+    {
+        return new class () implements WaitStrategy {
+            public function wait(StartedTestContainer $container): void
+            {
+            }
+        };
+    }
+
+    /**
+     * @param list<string> $env
+     * @param list<string> $keys
+     * @return list<string>
+     */
+    private function envEntriesForKeys(array $env, array $keys): array
+    {
+        return array_values(array_filter(
+            $env,
+            static function (string $entry) use ($keys): bool {
+                foreach ($keys as $key) {
+                    if (str_starts_with($entry, $key . '=')) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        ));
     }
 
     /**
