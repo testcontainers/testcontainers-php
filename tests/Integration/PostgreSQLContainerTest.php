@@ -5,27 +5,27 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Integration;
 
 use Testcontainers\Modules\PostgresContainer;
+use Testcontainers\Modules\StartedRdbmsContainer;
 
 class PostgreSQLContainerTest extends ContainerTestCase
 {
     public function setUp(): void
     {
         $this->container = (new PostgresContainer())
-            ->withPostgresUser('bar')
-            ->withPostgresDatabase('foo')
+            ->withUsername('bar')
+            ->withDatabaseName('foo')
             ->start();
     }
 
     public function testPostgreSQLContainer(): void
     {
+        $container = $this->container;
+        self::assertInstanceOf(StartedRdbmsContainer::class, $container);
+
         $pdo = new \PDO(
-            sprintf(
-                'pgsql:host=%s;port=%d;dbname=foo',
-                $this->container->getHost(),
-                $this->container->getFirstMappedPort()
-            ),
-            'bar',
-            'test',
+            $container->getPdoDsn(),
+            $container->getUsername(),
+            $container->getPassword(),
         );
 
         $query = $pdo->query('SELECT datname FROM pg_database');

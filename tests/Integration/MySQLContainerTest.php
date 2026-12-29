@@ -5,27 +5,28 @@ declare(strict_types=1);
 namespace Testcontainers\Tests\Integration;
 
 use Testcontainers\Modules\MySQLContainer;
+use Testcontainers\Modules\StartedRdbmsContainer;
 
 class MySQLContainerTest extends ContainerTestCase
 {
     public function setUp(): void
     {
         $this->container = (new MySQLContainer())
-            ->withMySQLDatabase('foo')
-            ->withMySQLUser('bar', 'baz')
+            ->withDatabaseName('foo')
+            ->withUsername('bar')
+            ->withPassword('baz')
             ->start();
     }
 
     public function testMySQLContainer(): void
     {
+        $container = $this->container;
+        self::assertInstanceOf(StartedRdbmsContainer::class, $container);
+
         $pdo = new \PDO(
-            sprintf(
-                'mysql:host=%s;port=%d',
-                $this->container->getHost(),
-                $this->container->getFirstMappedPort()
-            ),
-            'bar',
-            'baz',
+            $container->getPdoDsn(),
+            $container->getUsername(),
+            $container->getPassword(),
         );
 
         $query = $pdo->query('SHOW databases');

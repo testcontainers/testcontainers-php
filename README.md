@@ -79,18 +79,15 @@ $container->withWait(new WaitForHealthCheck());
 use Testcontainers\Modules\MySQLContainer;
 
 $container = (new MySQLContainer('8.0'))
-    ->withMySQLDatabase('foo')
-    ->withMySQLUser('bar', 'baz')
+    ->withDatabaseName('foo')
+    ->withUsername('bar')
+    ->withPassword('baz')
     ->start();
 
 $pdo = new \PDO(
-    sprintf(
-        'mysql:host=%s;port=%d',
-        $container->getHost(),
-        $container->getFirstMappedPort()
-    ),
-    'bar',
-    'baz',
+    $container->getPdoDsn(),
+    $container->getUsername(),
+    $container->getPassword(),
 );
 
 // Do something with PDO
@@ -104,18 +101,15 @@ $pdo = new \PDO(
 use Testcontainers\Modules\MariaDBContainer;
 
 $container = $container = (new MariaDBContainer())
-    ->withMariaDBDatabase('foo')
-    ->withMariaDBUser('bar', 'baz')
+    ->withDatabaseName('foo')
+    ->withUsername('bar')
+    ->withPassword('baz')
     ->start();
 
 $pdo = new \PDO(
-    sprintf(
-        'mysql:host=%s;port=%d',
-        $container->getHost(),
-        $container->getFirstMappedPort()
-    ),
-    'bar',
-    'baz',
+    $container->getPdoDsn(),
+    $container->getUsername(),
+    $container->getPassword(),
 );
 
 // Do something with PDO
@@ -129,18 +123,14 @@ $pdo = new \PDO(
 use Testcontainers\Modules\PostgresContainer;
 
 $container = (new PostgresContainer())
-    ->withPostgresUser('bar')
-    ->withPostgresDatabase('foo')
+    ->withUsername('bar')
+    ->withDatabaseName('foo')
     ->start();
 
 $pdo = new \PDO(
-    sprintf(
-        'pgsql:host=%s;port=%d;dbname=foo',
-        self::$container->getHost(),
-        self::$container->getFirstMappedPort()
-    ),
-    'bar',
-    'test',
+    $container->getPdoDsn(),
+    $container->getUsername(),
+    $container->getPassword(),
 );
 
 // Do something with PDO
@@ -201,11 +191,11 @@ class TestConnectionFactory extends ConnectionFactory
     {
         if (!$this::$testDsn) {
             $psql = (new PostgresContainer())
-                ->withPostgresUser('user')
-                ->withPostgresPassword('password')
-                ->withPostgresDatabase('database')
+                ->withUsername('user')
+                ->withPassword('password')
+                ->withDatabaseName('database')
                 ->start();
-            $this::$testDsn = sprintf('postgresql://user:password@%s:%d/database?serverVersion=14&charset=utf8', $psql->getAddress(), $psql->getFirstMappedPort());
+            $this::$testDsn = $psql->getDoctrineDatabaseUrl();
         }
         parent::__construct($typesConfig, $dsnParser);
     }

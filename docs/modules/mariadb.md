@@ -14,15 +14,16 @@ declare(strict_types=1);
 use Testcontainers\Modules\MariaDBContainer;
 
 $container = (new MariaDBContainer())
-    ->withMariaDBDatabase('foo')
-    ->withMariaDBUser('bar', 'baz')
+    ->withDatabaseName('foo')
+    ->withUsername('bar')
+    ->withPassword('baz')
     ->start();
 
 try {
     $pdo = new PDO(
-        sprintf('mysql:host=%s;port=%d', $container->getHost(), $container->getFirstMappedPort()),
-        'bar',
-        'baz',
+        $container->getPdoDsn(),
+        $container->getUsername(),
+        $container->getPassword(),
     );
 
     $query = $pdo->query('SHOW databases');

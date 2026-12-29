@@ -39,6 +39,9 @@ use Testcontainers\Wait\WaitStrategy;
 use Testcontainers\Utils\DockerAuthConfig;
 use Throwable;
 
+/**
+ * @template TStarted of StartedGenericContainer = StartedGenericContainer
+ */
 class GenericContainer implements TestContainer
 {
     protected Docker $dockerClient;
@@ -421,6 +424,9 @@ class GenericContainer implements TestContainer
         return $this;
     }
 
+    /**
+     * @return TStarted
+     */
     public function start(): StartedGenericContainer
     {
         $this->startAttempts++;
@@ -457,7 +463,8 @@ class GenericContainer implements TestContainer
 
             $this->dockerClient->containerStart($this->id);
 
-            $startedContainer = new StartedGenericContainer($this->id);
+            /** @var TStarted $startedContainer */
+            $startedContainer = $this->createStartedContainer($this->id, $containerConfig);
             $this->waitStrategy->wait($startedContainer);
         } catch (Throwable $e) {
             // The caller gets no started container to stop, so the container would stay behind
@@ -473,6 +480,11 @@ class GenericContainer implements TestContainer
         }
 
         return $startedContainer;
+    }
+
+    protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedGenericContainer
+    {
+        return new StartedGenericContainer($id);
     }
 
     /**
