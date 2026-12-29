@@ -8,6 +8,7 @@ use Docker\API\Model\ContainersIdJsonGetResponse200;
 use Docker\API\Model\NetworkSettings;
 use Docker\API\Model\PortBinding;
 use Docker\Docker as DockerClient;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use Testcontainers\Modules\StartedRdbmsContainer;
 
@@ -41,12 +42,13 @@ class StartedRdbmsContainerTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, string, int, string, string, string, string, string}>
+     * @return array<string, array{string, string, string, int, string, string, string, string, string}>
      */
     public static function containers(): array
     {
         return [
             'mysql' => [
+                'tcp://docker.example:2375',
                 'mysql',
                 'mysql',
                 3306,
@@ -57,6 +59,7 @@ class StartedRdbmsContainerTest extends TestCase
                 'mysql://bar:baz@docker.example:49153/foo',
             ],
             'postgres' => [
+                'tcp://docker.example:2375',
                 'pgsql',
                 'postgresql',
                 5432,
@@ -66,6 +69,39 @@ class StartedRdbmsContainerTest extends TestCase
                 'pgsql:host=docker.example;port=49153;dbname=foo',
                 'postgresql://user:p%40ss@docker.example:49153/foo',
             ],
+            'mysql database with semicolon' => [
+                'tcp://docker.example:2375',
+                'mysql',
+                'mysql',
+                3306,
+                'sales;archive',
+                'bar',
+                'baz',
+                'mysql:host=docker.example;port=49153;dbname=sales;;archive',
+                'mysql://bar:baz@docker.example:49153/sales%3Barchive',
+            ],
+            'mysql localhost uses tcp' => [
+                'tcp://localhost:2375',
+                'mysql',
+                'mysql',
+                3306,
+                'foo',
+                'bar',
+                'baz',
+                'mysql:host=127.0.0.1;port=49153;dbname=foo',
+                'mysql://bar:baz@127.0.0.1:49153/foo',
+            ],
+            'postgres database with space' => [
+                'tcp://docker.example:2375',
+                'pgsql',
+                'postgresql',
+                5432,
+                'sales archive',
+                'user',
+                'p@ss',
+                "pgsql:host=docker.example;port=49153;dbname='sales archive'",
+                'postgresql://user:p%40ss@docker.example:49153/sales%20archive',
+            ],
         ];
     }
 
@@ -73,6 +109,7 @@ class StartedRdbmsContainerTest extends TestCase
      * @dataProvider containers
      */
     public function testBuildsPdoDsnAndDoctrineDatabaseUrl(
+        string $dockerHost,
         string $pdoDriver,
         string $doctrineScheme,
         int $databasePort,
@@ -82,12 +119,43 @@ class StartedRdbmsContainerTest extends TestCase
         string $expectedPdoDsn,
         string $expectedDoctrineUrl
     ): void {
+        putenv('DOCKER_HOST=' . $dockerHost);
+
+        $container = $this->createContainer($pdoDriver, $doctrineScheme, $databasePort, $databaseName, $username, $password);
+
+        self::assertSame($databaseName, $container->getDatabaseName());
+        self::assertSame($username, $container->getUsername());
+        self::assertSame($password, $container->getPassword());
+        self::assertSame($expectedPdoDsn, $container->getPdoDsn());
+        self::assertSame($expectedDoctrineUrl, $container->getDoctrineDatabaseUrl());
+    }
+
+    public function testRejectsSemicolonInPostgresPdoDatabaseName(): void
+    {
+        $container = $this->createContainer('pgsql', 'postgresql', 5432, 'sales;archive', 'user', 'pass');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(
+            'Database name "sales;archive" cannot be used in a PostgreSQL PDO DSN because it contains a semicolon.'
+        );
+
+        $container->getPdoDsn();
+    }
+
+    private function createContainer(
+        string $pdoDriver,
+        string $doctrineScheme,
+        int $databasePort,
+        string $databaseName,
+        string $username,
+        string $password
+    ): StartedRdbmsContainer {
         $docker = $this->createMock(DockerClient::class);
         $docker->method('containerInspect')->willReturn(
             $this->createInspectResponse($databasePort, '49153')
         );
 
-        $container = new StartedRdbmsContainer(
+        return new StartedRdbmsContainer(
             'container-id',
             $pdoDriver,
             $doctrineScheme,
@@ -97,12 +165,6 @@ class StartedRdbmsContainerTest extends TestCase
             $password,
             $docker,
         );
-
-        self::assertSame($databaseName, $container->getDatabaseName());
-        self::assertSame($username, $container->getUsername());
-        self::assertSame($password, $container->getPassword());
-        self::assertSame($expectedPdoDsn, $container->getPdoDsn());
-        self::assertSame($expectedDoctrineUrl, $container->getDoctrineDatabaseUrl());
     }
 
     private function createInspectResponse(int $containerPort, string $hostPort): ContainersIdJsonGetResponse200

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Testcontainers\Modules;
 
+use Docker\API\Model\ContainersCreatePostBody;
 use Testcontainers\Container\GenericContainer;
 use Testcontainers\Wait\WaitForExec;
 
@@ -14,9 +15,9 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
 {
     public function __construct(
         string $version = 'latest',
-        public string $username = 'test',
-        public string $password = 'test',
-        public string $database = 'test'
+        public readonly string $username = 'test',
+        public readonly string $password = 'test',
+        public readonly string $database = 'test'
     ) {
         parent::__construct('postgres:' . $version);
         $this->withExposedPorts(5432);
@@ -28,14 +29,8 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
         $this->withWait(new WaitForExec(["pg_isready", "-h", "127.0.0.1", "-U", $this->username]));
     }
 
-    public function start(): StartedRdbmsContainer
-    {
-        return parent::start();
-    }
-
     public function withDatabaseName(string $databaseName): static
     {
-        $this->database = $databaseName;
         $this->withEnvironment(['POSTGRES_DB' => $databaseName]);
 
         return $this;
@@ -43,7 +38,6 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
 
     public function withUsername(string $username): static
     {
-        $this->username = $username;
         $this->withEnvironment(['POSTGRES_USER' => $username]);
 
         return $this;
@@ -51,7 +45,6 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
 
     public function withPassword(string $password): static
     {
-        $this->password = $password;
         $this->withEnvironment(['POSTGRES_PASSWORD' => $password]);
 
         return $this;
@@ -59,17 +52,17 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
 
     public function getDatabaseName(): string
     {
-        return $this->database;
+        return $this->env['POSTGRES_DB'] ?? $this->database;
     }
 
     public function getUsername(): string
     {
-        return $this->username;
+        return $this->env['POSTGRES_USER'] ?? $this->username;
     }
 
     public function getPassword(): string
     {
-        return $this->password;
+        return $this->env['POSTGRES_PASSWORD'] ?? $this->password;
     }
 
     public function getTestQueryString(): string
@@ -77,24 +70,45 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
         return 'SELECT 1';
     }
 
-    protected function createStartedContainer(string $id): StartedRdbmsContainer
+    protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedRdbmsContainer
     {
+        $env = self::parseEnvironment($containerConfig);
+
         return new StartedRdbmsContainer(
             $id,
             pdoDriver: 'pgsql',
             doctrineScheme: 'postgresql',
             databasePort: 5432,
-            databaseName: $this->database,
-            username: $this->username,
-            password: $this->password,
+            databaseName: $env['POSTGRES_DB'] ?? $this->database,
+            username: $env['POSTGRES_USER'] ?? $this->username,
+            password: $env['POSTGRES_PASSWORD'] ?? $this->password,
             dockerClient: $this->dockerClient,
         );
     }
 
     /**
+     * @return array<string, string>
+     */
+    private static function parseEnvironment(ContainersCreatePostBody $containerConfig): array
+    {
+        $env = [];
+        foreach ($containerConfig->getEnv() ?? [] as $entry) {
+            if (!str_contains($entry, '=')) {
+                unset($env[$entry]);
+                continue;
+            }
+
+            $parts = explode('=', $entry, 2);
+            $env[$parts[0]] = $parts[1] ?? '';
+        }
+
+        return $env;
+    }
+
+    /**
      * @deprecated Use withUsername() instead.
      */
-    public function withPostgresUser(string $username): static
+    public function withPostgresUser(string $username): self
     {
         return $this->withUsername($username);
     }
@@ -102,7 +116,7 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
     /**
      * @deprecated Use withPassword() instead.
      */
-    public function withPostgresPassword(string $password): static
+    public function withPostgresPassword(string $password): self
     {
         return $this->withPassword($password);
     }
@@ -110,7 +124,7 @@ class PostgresContainer extends GenericContainer implements RdbmsContainer
     /**
      * @deprecated Use withDatabaseName() instead.
      */
-    public function withPostgresDatabase(string $database): static
+    public function withPostgresDatabase(string $database): self
     {
         return $this->withDatabaseName($database);
     }

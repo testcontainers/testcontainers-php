@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Testcontainers\Modules;
 
+use Docker\API\Model\ContainersCreatePostBody;
 use Testcontainers\Container\GenericContainer;
 use Testcontainers\Wait\WaitForExec;
 
@@ -12,21 +13,15 @@ use Testcontainers\Wait\WaitForExec;
  */
 class MySQLContainer extends GenericContainer implements RdbmsContainer
 {
-    private string $username = 'test';
-
-    private string $password = 'test';
-
-    private string $databaseName = 'test';
-
     public function __construct(string $version = 'latest', string $mysqlRootPassword = 'root')
     {
         parent::__construct('mysql:' . $version);
         $this->withExposedPorts(3306);
         $this->withEnvironment([
             'MYSQL_ROOT_PASSWORD' => $mysqlRootPassword,
-            'MYSQL_USER' => $this->username,
-            'MYSQL_PASSWORD' => $this->password,
-            'MYSQL_DATABASE' => $this->databaseName,
+            'MYSQL_USER' => 'test',
+            'MYSQL_PASSWORD' => 'test',
+            'MYSQL_DATABASE' => 'test',
         ]);
         $this->withWait(new WaitForExec([
             "mysqladmin",
@@ -35,14 +30,8 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
         ], null, 15000));
     }
 
-    public function start(): StartedRdbmsContainer
-    {
-        return parent::start();
-    }
-
     public function withDatabaseName(string $databaseName): static
     {
-        $this->databaseName = $databaseName;
         $this->withEnvironment(['MYSQL_DATABASE' => $databaseName]);
 
         return $this;
@@ -50,7 +39,6 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
 
     public function withUsername(string $username): static
     {
-        $this->username = $username;
         $this->withEnvironment(['MYSQL_USER' => $username]);
 
         return $this;
@@ -58,7 +46,6 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
 
     public function withPassword(string $password): static
     {
-        $this->password = $password;
         $this->withEnvironment(['MYSQL_PASSWORD' => $password]);
 
         return $this;
@@ -66,17 +53,17 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
 
     public function getDatabaseName(): string
     {
-        return $this->databaseName;
+        return $this->env['MYSQL_DATABASE'] ?? 'test';
     }
 
     public function getUsername(): string
     {
-        return $this->username;
+        return $this->env['MYSQL_USER'] ?? 'test';
     }
 
     public function getPassword(): string
     {
-        return $this->password;
+        return $this->env['MYSQL_PASSWORD'] ?? 'test';
     }
 
     public function getTestQueryString(): string
@@ -84,24 +71,45 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
         return 'SELECT 1';
     }
 
-    protected function createStartedContainer(string $id): StartedRdbmsContainer
+    protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedRdbmsContainer
     {
+        $env = self::parseEnvironment($containerConfig);
+
         return new StartedRdbmsContainer(
             $id,
             pdoDriver: 'mysql',
             doctrineScheme: 'mysql',
             databasePort: 3306,
-            databaseName: $this->databaseName,
-            username: $this->username,
-            password: $this->password,
+            databaseName: $env['MYSQL_DATABASE'] ?? 'test',
+            username: $env['MYSQL_USER'] ?? 'test',
+            password: $env['MYSQL_PASSWORD'] ?? 'test',
             dockerClient: $this->dockerClient,
         );
     }
 
     /**
+     * @return array<string, string>
+     */
+    private static function parseEnvironment(ContainersCreatePostBody $containerConfig): array
+    {
+        $env = [];
+        foreach ($containerConfig->getEnv() ?? [] as $entry) {
+            if (!str_contains($entry, '=')) {
+                unset($env[$entry]);
+                continue;
+            }
+
+            $parts = explode('=', $entry, 2);
+            $env[$parts[0]] = $parts[1] ?? '';
+        }
+
+        return $env;
+    }
+
+    /**
      * @deprecated Use withUsername() and withPassword() instead.
      */
-    public function withMySQLUser(string $username, string $password): static
+    public function withMySQLUser(string $username, string $password): self
     {
         return $this->withUsername($username)->withPassword($password);
     }
@@ -109,7 +117,7 @@ class MySQLContainer extends GenericContainer implements RdbmsContainer
     /**
      * @deprecated Use withDatabaseName() instead.
      */
-    public function withMySQLDatabase(string $database): static
+    public function withMySQLDatabase(string $database): self
     {
         return $this->withDatabaseName($database);
     }

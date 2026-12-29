@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Testcontainers\Modules;
 
 use Docker\Docker;
+use InvalidArgumentException;
 use Testcontainers\Container\StartedGenericContainer;
 
 class StartedRdbmsContainer extends StartedGenericContainer
@@ -42,9 +43,9 @@ class StartedRdbmsContainer extends StartedGenericContainer
         return sprintf(
             '%s:host=%s;port=%d;dbname=%s',
             $this->pdoDriver,
-            $this->getHost(),
+            $this->getDatabaseHost(),
             $this->getMappedPort($this->databasePort),
-            $this->databaseName,
+            $this->escapePdoDatabaseName(),
         );
     }
 
@@ -55,9 +56,42 @@ class StartedRdbmsContainer extends StartedGenericContainer
             $this->doctrineScheme,
             rawurlencode($this->username),
             rawurlencode($this->password),
-            $this->getHost(),
+            $this->getDatabaseHost(),
             $this->getMappedPort($this->databasePort),
             rawurlencode($this->databaseName),
         );
+    }
+
+    private function getDatabaseHost(): string
+    {
+        $host = $this->getHost();
+
+        if ($this->pdoDriver === 'mysql' && $host === 'localhost') {
+            return '127.0.0.1';
+        }
+
+        return $host;
+    }
+
+    private function escapePdoDatabaseName(): string
+    {
+        if ($this->pdoDriver === 'mysql') {
+            return str_replace(';', ';;', $this->databaseName);
+        }
+
+        if ($this->pdoDriver === 'pgsql') {
+            if (str_contains($this->databaseName, ';')) {
+                throw new InvalidArgumentException(sprintf(
+                    'Database name "%s" cannot be used in a PostgreSQL PDO DSN because it contains a semicolon.',
+                    $this->databaseName,
+                ));
+            }
+
+            if (preg_match("/[\\s'\\\\]/", $this->databaseName) === 1) {
+                return "'" . addcslashes($this->databaseName, "\\'") . "'";
+            }
+        }
+
+        return $this->databaseName;
     }
 }

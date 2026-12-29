@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace Testcontainers\Modules;
 
+use Testcontainers\Container\StartedGenericContainer;
 use Testcontainers\Container\TestContainer;
 
 interface RdbmsContainer extends TestContainer
 {
-    public function start(): StartedRdbmsContainer;
+    /**
+     * @return StartedRdbmsContainer
+     */
+    public function start(): StartedGenericContainer;
 
     public function withDatabaseName(string $databaseName): static;
 

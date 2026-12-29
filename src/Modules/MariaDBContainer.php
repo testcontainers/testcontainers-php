@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Testcontainers\Modules;
 
+use Docker\API\Model\ContainersCreatePostBody;
 use Testcontainers\Container\GenericContainer;
 use Testcontainers\Wait\WaitForExec;
 
@@ -12,21 +13,15 @@ use Testcontainers\Wait\WaitForExec;
  */
 class MariaDBContainer extends GenericContainer implements RdbmsContainer
 {
-    private string $username = 'test';
-
-    private string $password = 'test';
-
-    private string $databaseName = 'test';
-
     public function __construct(string $version = 'latest', string $mysqlRootPassword = 'root')
     {
         parent::__construct('mariadb:' . $version);
         $this->withExposedPorts(3306);
         $this->withEnvironment([
             'MARIADB_ROOT_PASSWORD' => $mysqlRootPassword,
-            'MARIADB_USER' => $this->username,
-            'MARIADB_PASSWORD' => $this->password,
-            'MARIADB_DATABASE' => $this->databaseName,
+            'MARIADB_USER' => 'test',
+            'MARIADB_PASSWORD' => 'test',
+            'MARIADB_DATABASE' => 'test',
         ]);
         $this->withWait(new WaitForExec([
             "mariadb-admin",
@@ -35,14 +30,8 @@ class MariaDBContainer extends GenericContainer implements RdbmsContainer
         ], null, 15000));
     }
 
-    public function start(): StartedRdbmsContainer
-    {
-        return parent::start();
-    }
-
     public function withDatabaseName(string $databaseName): static
     {
-        $this->databaseName = $databaseName;
         $this->withEnvironment(['MARIADB_DATABASE' => $databaseName]);
 
         return $this;
@@ -50,7 +39,6 @@ class MariaDBContainer extends GenericContainer implements RdbmsContainer
 
     public function withUsername(string $username): static
     {
-        $this->username = $username;
         $this->withEnvironment(['MARIADB_USER' => $username]);
 
         return $this;
@@ -58,7 +46,6 @@ class MariaDBContainer extends GenericContainer implements RdbmsContainer
 
     public function withPassword(string $password): static
     {
-        $this->password = $password;
         $this->withEnvironment(['MARIADB_PASSWORD' => $password]);
 
         return $this;
@@ -66,17 +53,17 @@ class MariaDBContainer extends GenericContainer implements RdbmsContainer
 
     public function getDatabaseName(): string
     {
-        return $this->databaseName;
+        return $this->env['MARIADB_DATABASE'] ?? 'test';
     }
 
     public function getUsername(): string
     {
-        return $this->username;
+        return $this->env['MARIADB_USER'] ?? 'test';
     }
 
     public function getPassword(): string
     {
-        return $this->password;
+        return $this->env['MARIADB_PASSWORD'] ?? 'test';
     }
 
     public function getTestQueryString(): string
@@ -84,24 +71,45 @@ class MariaDBContainer extends GenericContainer implements RdbmsContainer
         return 'SELECT 1';
     }
 
-    protected function createStartedContainer(string $id): StartedRdbmsContainer
+    protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedRdbmsContainer
     {
+        $env = self::parseEnvironment($containerConfig);
+
         return new StartedRdbmsContainer(
             $id,
             pdoDriver: 'mysql',
             doctrineScheme: 'mysql',
             databasePort: 3306,
-            databaseName: $this->databaseName,
-            username: $this->username,
-            password: $this->password,
+            databaseName: $env['MARIADB_DATABASE'] ?? 'test',
+            username: $env['MARIADB_USER'] ?? 'test',
+            password: $env['MARIADB_PASSWORD'] ?? 'test',
             dockerClient: $this->dockerClient,
         );
     }
 
     /**
+     * @return array<string, string>
+     */
+    private static function parseEnvironment(ContainersCreatePostBody $containerConfig): array
+    {
+        $env = [];
+        foreach ($containerConfig->getEnv() ?? [] as $entry) {
+            if (!str_contains($entry, '=')) {
+                unset($env[$entry]);
+                continue;
+            }
+
+            $parts = explode('=', $entry, 2);
+            $env[$parts[0]] = $parts[1] ?? '';
+        }
+
+        return $env;
+    }
+
+    /**
      * @deprecated Use withUsername() and withPassword() instead.
      */
-    public function withMariaDBUser(string $username, string $password): static
+    public function withMariaDBUser(string $username, string $password): self
     {
         return $this->withUsername($username)->withPassword($password);
     }
@@ -109,7 +117,7 @@ class MariaDBContainer extends GenericContainer implements RdbmsContainer
     /**
      * @deprecated Use withDatabaseName() instead.
      */
-    public function withMariaDBDatabase(string $database): static
+    public function withMariaDBDatabase(string $database): self
     {
         return $this->withDatabaseName($database);
     }

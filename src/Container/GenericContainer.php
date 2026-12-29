@@ -464,7 +464,7 @@ class GenericContainer implements TestContainer
             $this->dockerClient->containerStart($this->id);
 
             /** @var TStarted $startedContainer */
-            $startedContainer = $this->createStartedContainer($this->id);
+            $startedContainer = $this->createStartedContainer($this->id, $containerConfig);
             $this->waitStrategy->wait($startedContainer);
         } catch (Throwable $e) {
             // The caller gets no started container to stop, so the container would stay behind
@@ -482,7 +482,7 @@ class GenericContainer implements TestContainer
         return $startedContainer;
     }
 
-    protected function createStartedContainer(string $id): StartedGenericContainer
+    protected function createStartedContainer(string $id, ContainersCreatePostBody $containerConfig): StartedGenericContainer
     {
         return new StartedGenericContainer($id);
     }

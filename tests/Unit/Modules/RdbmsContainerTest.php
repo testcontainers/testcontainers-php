@@ -11,6 +11,7 @@ use Docker\Docker as DockerClient;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Testcontainers\Container\GenericContainer;
+use Testcontainers\Container\StartedGenericContainer;
 use Testcontainers\Container\StartedTestContainer;
 use Testcontainers\ContainerClient\DockerContainerClient;
 use Testcontainers\Modules\MariaDBContainer;
@@ -159,6 +160,144 @@ class RdbmsContainerTest extends TestCase
         self::assertContains('POSTGRES_DB=foo', $env);
         self::assertContains('POSTGRES_USER=bar', $env);
         self::assertContains('POSTGRES_PASSWORD=baz', $env);
+    }
+
+    /**
+     * @dataProvider rdbmsContainers
+     */
+    public function testGettersUseEnvironmentOverrides(
+        Closure $factory,
+        string $databaseEnv,
+        string $usernameEnv,
+        string $passwordEnv
+    ): void {
+        $container = $factory();
+        $container->withEnvironment([
+            $databaseEnv => 'env_db',
+            $usernameEnv => 'env_user',
+            $passwordEnv => 'env_pass',
+        ]);
+
+        self::assertInstanceOf(RdbmsContainer::class, $container);
+        self::assertSame('env_db', $container->getDatabaseName());
+        self::assertSame('env_user', $container->getUsername());
+        self::assertSame('env_pass', $container->getPassword());
+    }
+
+    public function testStartedContainerUsesFinalCreateRequestEnvironment(): void
+    {
+        $docker = $this->createMock(DockerClient::class);
+        $docker->method('containerCreate')->willReturn((new ContainerCreateResponse())->setId('container-id'));
+        $docker->method('containerStart');
+        DockerContainerClient::setDockerClient($docker);
+
+        $container = (new MySQLContainer())
+            ->withWait(new class () implements WaitStrategy {
+                public function wait(StartedTestContainer $container): void
+                {
+                }
+            })
+            ->withCreateContainerModifier(static function (ContainersCreatePostBody $body): void {
+                $body->setEnv([
+                    'MYSQL_ROOT_PASSWORD=root',
+                    'MYSQL_USER=modified_user',
+                    'MYSQL_PASSWORD=modified_pass',
+                    'MYSQL_DATABASE=modified_db',
+                ]);
+            });
+        $started = $container->start();
+
+        self::assertSame('modified_db', $started->getDatabaseName());
+        self::assertSame('modified_user', $started->getUsername());
+        self::assertSame('modified_pass', $started->getPassword());
+    }
+
+    public function testPostgresPropertiesRemainReadOnly(): void
+    {
+        foreach (['username', 'password', 'database'] as $property) {
+            self::assertTrue((new \ReflectionProperty(PostgresContainer::class, $property))->isReadOnly());
+        }
+    }
+
+    public function testSubclassesCanOverrideDeprecatedMethodsAndStartSignature(): void
+    {
+        $mysql = new class () extends MySQLContainer {
+            public function withMySQLUser(string $username, string $password): self
+            {
+                parent::withMySQLUser($username, $password);
+
+                return $this;
+            }
+
+            public function withMySQLDatabase(string $database): self
+            {
+                parent::withMySQLDatabase($database);
+
+                return $this;
+            }
+
+            public function start(): StartedGenericContainer
+            {
+                return parent::start();
+            }
+        };
+        $mysql->withMySQLDatabase('foo')->withMySQLUser('bar', 'baz');
+        self::assertSame('foo', $mysql->getDatabaseName());
+        self::assertSame('bar', $mysql->getUsername());
+        self::assertSame('baz', $mysql->getPassword());
+
+        $mariaDb = new class () extends MariaDBContainer {
+            public function withMariaDBUser(string $username, string $password): self
+            {
+                parent::withMariaDBUser($username, $password);
+
+                return $this;
+            }
+
+            public function withMariaDBDatabase(string $database): self
+            {
+                parent::withMariaDBDatabase($database);
+
+                return $this;
+            }
+
+            public function start(): StartedGenericContainer
+            {
+                return parent::start();
+            }
+        };
+        $mariaDb->withMariaDBDatabase('foo')->withMariaDBUser('bar', 'baz');
+        self::assertSame('foo', $mariaDb->getDatabaseName());
+
+        $postgres = new class () extends PostgresContainer {
+            public function withPostgresUser(string $username): self
+            {
+                parent::withPostgresUser($username);
+
+                return $this;
+            }
+
+            public function withPostgresPassword(string $password): self
+            {
+                parent::withPostgresPassword($password);
+
+                return $this;
+            }
+
+            public function withPostgresDatabase(string $database): self
+            {
+                parent::withPostgresDatabase($database);
+
+                return $this;
+            }
+
+            public function start(): StartedGenericContainer
+            {
+                return parent::start();
+            }
+        };
+        $postgres->withPostgresDatabase('foo')->withPostgresUser('bar')->withPostgresPassword('baz');
+        self::assertSame('foo', $postgres->getDatabaseName());
     }
 
     public function testStartReturnsStartedRdbmsContainer(): void
