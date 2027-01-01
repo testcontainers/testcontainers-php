@@ -602,6 +602,11 @@ class GenericContainer implements TestContainer
         $envs = array_map(static fn ($key, $value) => "$key=$value", array_keys($this->env), $this->env);
         $containerCreatePostBody->setEnv($envs);
 
+        if ($this->exposedPorts !== []) {
+            // Docker before 29 publishes a port only if the image or the container exposes it
+            $containerCreatePostBody->setExposedPorts(array_fill_keys($this->exposedPorts, []));
+        }
+
         // An overriding createHostConfig() may still return null
         $containerCreatePostBody->setHostConfig($this->createHostConfig() ?? new HostConfig());
 

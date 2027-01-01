@@ -181,6 +181,23 @@ class GenericContainerTest extends ContainerTestCase
         $container->stop();
     }
 
+    public function testShouldReachPortThatTheImageDoesNotExpose(): void
+    {
+        $container = (new GenericContainer('alpine'))
+            ->withCommand(['nc', '-lk', '-p', '8080', '-e', 'echo', 'pong'])
+            ->withExposedPorts(8080)
+            ->withWait(new WaitForHostPort())
+            ->start();
+        $this->container = $container;
+
+        // Docker Desktop accepts connections even when it doesn't pass them on, so read what the container sends
+        $connection = fsockopen($container->getHost(), $container->getMappedPort(8080), $errorCode, $errorMessage, 5);
+        self::assertIsResource($connection, $errorMessage);
+        stream_set_timeout($connection, 5);
+        self::assertSame("pong\n", fgets($connection));
+        fclose($connection);
+    }
+
     public function testShouldReuseWaitForHttpForSeveralContainers(): void
     {
         $waitStrategy = (new WaitForHttp(80))->withPath('/');
