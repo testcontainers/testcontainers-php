@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Testcontainers\Tests\Unit\Container;
 
+use Closure;
 use Docker\API\Exception\ContainerCreateNotFoundException;
 use Docker\API\Exception\ImageCreateNotFoundException;
 use Docker\API\Model\ContainerCreateResponse;
@@ -184,36 +185,23 @@ class GenericContainerTest extends TestCase
      */
     public function testSendsEmptyHostConfigAsJsonObject(): void
     {
-        $httpClient = new class () implements ClientInterface {
-            public ?string $createBody = null;
-
-            public function sendRequest(RequestInterface $request): ResponseInterface
-            {
-                if (str_ends_with($request->getUri()->getPath(), '/containers/create')) {
-                    $this->createBody = (string) $request->getBody();
-                    throw new RuntimeException('created');
-                }
-
-                return new Response(200, ['Content-Type' => 'application/json'], '{}');
-            }
-        };
-        DockerContainerClient::setDockerClient(DockerClient::create($httpClient));
-        $container = new class ('alpine') extends GenericContainer {
+        $body = $this->captureCreateJson(static fn (): GenericContainer => new class ('alpine') extends GenericContainer {
             protected function createHostConfig(): ?HostConfig
             {
                 return null;
             }
-        };
+        });
 
-        try {
-            $container->start();
-            self::fail('Expected the create request to be intercepted');
-        } catch (RuntimeException $e) {
-            self::assertSame('created', $e->getMessage());
-        }
+        self::assertStringContainsString('"HostConfig":{}', $body);
+    }
 
-        self::assertNotNull($httpClient->createBody);
-        self::assertStringContainsString('"HostConfig":{}', $httpClient->createBody);
+    public function testSendsExposedPortsAsJsonObjects(): void
+    {
+        $body = $this->captureCreateJson(
+            static fn (): GenericContainer => (new GenericContainer('alpine'))->withExposedPorts(8080, '53/udp')
+        );
+
+        self::assertStringContainsString('"ExposedPorts":{"8080\/tcp":{},"53\/udp":{}}', $body);
     }
 
     public function testDedicatedHostSettings(): void
@@ -683,6 +671,40 @@ class GenericContainerTest extends TestCase
         $container = (new GenericContainer('alpine'))->withWait($this->waitThatThrows(null));
 
         self::assertSame(self::CONTAINER_ID, $container->start()->getId());
+    }
+
+    /**
+     * Start the container against a client that intercepts the create request, and return the request's JSON.
+     *
+     * @param Closure(): GenericContainer $createContainer Called once the client is replaced.
+     */
+    private function captureCreateJson(Closure $createContainer): string
+    {
+        $httpClient = new class () implements ClientInterface {
+            public ?string $createBody = null;
+
+            public function sendRequest(RequestInterface $request): ResponseInterface
+            {
+                if (str_ends_with($request->getUri()->getPath(), '/containers/create')) {
+                    $this->createBody = (string) $request->getBody();
+                    throw new RuntimeException('created');
+                }
+
+                return new Response(200, ['Content-Type' => 'application/json'], '{}');
+            }
+        };
+        DockerContainerClient::setDockerClient(DockerClient::create($httpClient));
+
+        try {
+            $createContainer()->start();
+            self::fail('Expected the create request to be intercepted');
+        } catch (RuntimeException $e) {
+            self::assertSame('created', $e->getMessage());
+        }
+
+        self::assertNotNull($httpClient->createBody);
+
+        return $httpClient->createBody;
     }
 
     /**
